@@ -178,6 +178,7 @@ export default {
   data() {
     return {
       ttsSession,
+      openingReader: false,
       windowHeight: 0,
       windowWidth: 0,
       playbackSession: null,
@@ -566,9 +567,14 @@ export default {
     /** The cover or, for read aloud, the text. Tapping the text opens the book at the cursor (the reader starts where read aloud is) */
     async clickCover() {
       if (!(this.showFullscreen && this.showTtsText)) return this.clickContainer()
-      const libraryItem = await this.readerLibraryItem()
-      if (libraryItem) this.$store.commit('showReader', { libraryItem, keepProgress: true })
-      else this.$toast.error('Failed to get library item from server')
+      if (this.openingReader) return
+      this.openingReader = true
+      const libraryItem = await this.readerLibraryItem().finally(() => (this.openingReader = false))
+      // The full screen player sits above the reader, so it is folded down to the mini player for the reader to be seen
+      if (libraryItem) {
+        this.collapseFullscreen()
+        this.$store.commit('showReader', { libraryItem, keepProgress: true })
+      } else this.$toast.error('Failed to get library item from server')
     },
     /**
      * The item the reader opens: it needs the ebook file. A restored session only keeps a trimmed copy of its item (title, author, cover),
