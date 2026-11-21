@@ -56,7 +56,7 @@
     </div>
 
     <!-- Book cover wrapper  -->
-    <div class="cover-wrapper absolute z-30 pointer-events-auto" @click="clickContainer">
+    <div class="cover-wrapper absolute z-30 pointer-events-auto" @click="clickCover">
       <div class="w-full h-full flex justify-center">
         <app-read-aloud-text v-if="showTtsText" />
         <covers-book-cover v-else-if="libraryItem || localLibraryItemCoverSrc" ref="cover" :library-item="libraryItem" :download-cover="localLibraryItemCoverSrc" :width="bookCoverWidth" :book-cover-aspect-ratio="bookCoverAspectRatio" raw @imageLoaded="coverImageLoaded" />
@@ -259,7 +259,8 @@ export default {
     },
     /** The fullscreen read aloud player shows the text being read where an audiobook shows its cover */
     showTtsText() {
-      return this.isTts && this.showFullscreen && !this.tts.restored
+      // A restored (paused) session shows the text where it is once its book is open (skeleton lines until then); the cover if that failed
+      return this.isTts && this.showFullscreen && (!this.tts.restored || this.tts.preview === 'loading' || this.tts.preview === 'ready')
     },
     /** The chapter track needs to know where the chapter starts and ends in the book */
     ttsChapterMode() {
@@ -561,6 +562,12 @@ export default {
     },
     clickContainer() {
       this.expandToFullscreen()
+    },
+    /** The cover or, for read aloud, the text. Tapping the text opens the book at the cursor (the reader starts where read aloud is) */
+    clickCover() {
+      if (!(this.showFullscreen && this.showTtsText)) return this.clickContainer()
+      const libraryItem = this.tts.localLibraryItem || this.tts.libraryItem
+      if (libraryItem) this.$store.commit('showReader', { libraryItem, keepProgress: true })
     },
     expandToFullscreen() {
       this.showFullscreen = true

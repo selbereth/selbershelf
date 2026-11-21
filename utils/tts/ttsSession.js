@@ -9,6 +9,9 @@ import { addHistoryEvent, EVENT } from '../ebookHistory'
 
 const SAVE_PROGRESS_INTERVAL = 15000
 const PERSIST_INTERVAL = 2000
+/** Sentences shown around the cursor while the session is restored and paused */
+const PREVIEW_BEFORE = 6
+const PREVIEW_AFTER = 14
 const RATE_STORAGE_KEY = 'ttsRate'
 /** The last read-aloud session, so the app can show it (paused) after being closed */
 const LAST_SESSION_KEY = 'ttsLastSession'
@@ -65,6 +68,9 @@ class TtsSession {
     this.bookFromReader = false
     /** start()/resume() is running: ignore a second tap */
     this.starting = false
+    /** The book opened to show a restored (paused) session. Play uses it instead of opening it again */
+    this.previewBook = null
+    this.previewPromise = null
   }
 
   get active() {
@@ -355,6 +361,7 @@ class TtsSession {
     // A session restored after the app was closed has nothing running: start over it without stopping
     if (this.active && !this.store.state.tts.restored) await this.stop()
     this.bookFromReader = bookFromReader
+    this.dropPreview(book)
     // Only one thing owns playback. Android pauses the audiobook natively when read aloud starts; iOS needs telling
     if (this.app?.$platform === 'ios') await AbsAudioPlayer.pausePlayer?.().catch(() => {})
     const { libraryItem, localLibraryItem } = meta
@@ -537,7 +544,81 @@ class TtsSession {
       const state = await AbsTts.getState().catch(() => null)
       this.store.commit('tts/setPlaying', !!state?.playing)
       this.adoptHeadless()
+    } else if (this.store.state.tts.restored) {
+      this.previewPromise = this.preview()
     }
+  }
+
+  /**
+   * A restored session is paused, but it shows where the reading is: the book is opened, the chapter found and the text around the
+   * cursor read from it (skeleton lines are shown until then). Nothing is sent to the speech engine. Play uses the same book.
+   */
+  async preview() {
+    const meta = this.meta
+    if (!meta || this.starting) return
+    const stale = () => !this.store.state.tts.restored || this.meta !== meta
+    this.store.commit('tts/setPreview', { state: 'loading' })
+    let book = null
+    try {
+      if (!meta.isLocal) await this.waitForSignIn()
+      if (stale()) return
+      book = await this.openBook(meta)
+      if (stale()) return this.destroyBook(book)
+      const chapters = this.buildChapters(book)
+      const spine = book.spine.get(this.currentCfi)?.index || 0
+      let chapterIndex = -1
+      for (let i = 0; i < chapters.length && chapters[i].spine <= spine; i++) chapterIndex = i
+      const { items, currentId } = await this.previewSentences(book, spine, this.currentCfi)
+      if (stale()) return this.destroyBook(book)
+      this.previewBook = book
+      this.store.commit('tts/setPreview', { state: 'ready', chapters, chapterIndex, items, currentId })
+      // How far the chapter goes needs the location data, which can take a while to generate: shown when it is there
+      book.locationsReady.then(() => {
+        const tts = this.store.state.tts
+        if (!tts.active || (this.previewBook !== book && this.book !== book) || tts.currentChapterIndex < 0) return
+        const range = this.chapterRange(tts.currentChapterIndex, book)
+        this.store.commit('tts/setChapterRange', range)
+      })
+    } catch (error) {
+      console.error('[TtsSession] failed to show the restored session', error)
+      if (book && book !== this.previewBook) this.destroyBook(book)
+      if (!stale()) this.store.commit('tts/setPreview', { state: 'failed' })
+    }
+  }
+
+  /** The sentences around the cursor, as the speech view lists them: { items: [{id, text, paragraph}], currentId } */
+  async previewSentences(book, startSpine, startCfi) {
+    const signal = { cancelled: false }
+    const all = []
+    let startIndex = -1
+    try {
+      for await (const sentence of sentenceStream(book, { startSpine, startCfi, signal })) {
+        all.push({ id: sentence.id, text: sentence.text, paragraph: sentence.paragraph })
+        if (sentence.atStart) startIndex = all.length - 1
+        if (startIndex >= 0 && all.length - 1 - startIndex >= PREVIEW_AFTER) break
+      }
+    } finally {
+      signal.cancelled = true
+    }
+    // The cursor was past the end of the book: the last sentence is the one it stopped at
+    const at = startIndex >= 0 ? startIndex : all.length - 1
+    const items = all.slice(Math.max(0, at - PREVIEW_BEFORE))
+    return { items, currentId: at >= 0 ? all[at].id : null }
+  }
+
+  destroyBook(book) {
+    try {
+      book?.destroy()
+    } catch (error) {
+      console.warn('[TtsSession] failed to destroy book', error)
+    }
+  }
+
+  /** The book opened for the preview is not wanted any more (the session was dropped or another book started) */
+  dropPreview(keep = null) {
+    if (this.previewBook && this.previewBook !== keep) this.destroyBook(this.previewBook)
+    this.previewBook = null
+    this.previewPromise = null
   }
 
   /**
@@ -616,7 +697,9 @@ class TtsSession {
     const meta = this.meta
     if (!meta || !this.store.state.tts.restored) return
     try {
-      const book = await this.openBook(meta)
+      // The preview may still be opening the book: wait for it rather than download it twice
+      await this.previewPromise?.catch(() => {})
+      const book = this.previewBook || (await this.openBook(meta))
       await this.start({ book, startCfi: meta.cfi, meta })
     } catch (error) {
       console.error('[TtsSession] failed to resume', error)
@@ -656,9 +739,10 @@ class TtsSession {
       // Location data the reader generated gives the progress percentage
       const raw = localStorage.getItem(`ebookLocations-${meta.libraryItem?.id}`)
       const locations = raw && JSON.parse(raw).locations
+      book.locationsReady = Promise.resolve()
       if (locations) book.locations.load(locations)
       // Not generated by the reader yet: without them there is no progress percentage and no seeking by percent
-      else book.locations.generate(100).catch((error) => console.warn('[TtsSession] failed to generate locations', error))
+      else book.locationsReady = book.locations.generate(100).catch((error) => console.warn('[TtsSession] failed to generate locations', error))
     } catch (error) {
       console.warn('[TtsSession] failed to load locations', error)
     }
@@ -716,6 +800,7 @@ class TtsSession {
         console.warn('[TtsSession] failed to destroy book', error)
       }
     }
+    this.dropPreview(this.book)
     this.book = null
     this.bookFromReader = false
     this.meta = null
@@ -752,13 +837,13 @@ class TtsSession {
   }
 
   /** Where chapter `index` starts and ends in the book as percentages, from the reader's location data. 0/0 when not known. */
-  chapterRange(index) {
-    const locations = this.book?.locations
+  chapterRange(index, book = this.book) {
+    const locations = book?.locations
     const { chapters } = this.store.state.tts
     if (!locations?.length() || !chapters[index]) return { start: 0, end: 0 }
     // The first text position of the section: sorts before everything else in it
     const percentAt = (chapter) => {
-      const section = this.book.spine.get(chapter.spine)
+      const section = book.spine.get(chapter.spine)
       const pct = section ? locations.percentageFromCfi(`epubcfi(${section.cfiBase}!/4/1:0)`) : NaN
       return typeof pct === 'number' && pct >= 0 ? pct * 100 : NaN
     }
