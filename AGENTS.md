@@ -50,7 +50,39 @@ $A -s <device> shell am start -n com.selbereth.audiobookshelf.debug/com.audioboo
 - A web change needs step 1 and then step 2 (the APK carries the web files). A Kotlin-only change needs step 2 only.
 - iOS: `xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Debug -destination 'id=<simulator id>' -derivedDataPath <tmp dir> build`.
   The simulator only gets as far as the login screen unless you give it credentials.
-- Logs: `adb -s <device> logcat -d | grep -a "Capacitor/Console"` shows the web console; `grep -a "PebbleDebug"` etc. for native tags.
+- Live logs (only what is happening now; the logcat buffer is 256 KiB and wraps within minutes, so it cannot explain something that already happened: see "Reading the app's saved logs"): `adb -s <device> logcat -d | grep -a "Capacitor/Console"` shows the web console; `grep -a "PebbleDebug"` etc. for native tags.
+
+## Reading the app's saved logs (do this first when the user reports something that already happened)
+
+The Android app (debug and release) records its own logcat lines to files, so a problem the user saw hours or days ago can be read
+without asking them to reproduce it or to press Share. Do not guess from a live `logcat -d`: it has usually already wrapped.
+
+- **Where:** `/sdcard/Android/data/<package>/files/logs/` (`DebugLog.getExternalFilesDir(null)/logs`; falls back to the app's private
+  `files/logs` if external storage is missing). Package `com.selbereth.audiobookshelf.debug` for debug builds, `com.audiobookshelf.app` for release.
+  `adb shell` can read it directly, no `run-as` and no Share button:
+  ```sh
+  A=~/Library/Android/sdk/platform-tools/adb
+  P=com.selbereth.audiobookshelf.debug
+  $A shell ls -la /sdcard/Android/data/$P/files/logs
+  $A shell "cat /sdcard/Android/data/$P/files/logs/abs-$(date +%Y-%m-%d).log" > $TMPDIR/today.log   # today, plain text
+  $A shell "zcat /sdcard/Android/data/$P/files/logs/abs-2026-11-19.log.gz" > $TMPDIR/day.log         # finished days are gzipped
+  ```
+  (`adb pull` works too.) Use the phone's date, which is Pacific: `$A shell date`. Today's file is the phone's day, so a late-night
+  event is in the file of that day.
+- **What is in it:** `abs-YYYY-MM-DD.log`, one line per entry in `logcat -v threadtime` format
+  (`MM-DD HH:MM:SS.mmm pid tid level tag: message`). It is the app's own process only (`logcat --pid`): every `Log.*` line, the web
+  console of the UI (`Capacitor/Console: File: http://localhost/_nuxt/<hash>.js - Line 1 - Msg: ...`, which includes `[nativeHttp]` requests,
+  `[core]`, `[default]` and `[EpubReader]` lines), native plugin calls (`Capacitor/Plugin`, `Capacitor/AbsTts`), the app lifecycle
+  (`Capacitor: App resumed`, `device visibility: has focus (N ms out of focus)`) and a header with the exit reason of the previous process.
+  Keeps 7 days, gzips finished days, 150 MB cap. The settings switch "Enable debug logs" turns it off (default: on in debug builds, off in release builds).
+- **How to find the moment:** the user says roughly when they opened the app. Look at the lifecycle lines first, then read that window:
+  `awk '$2>="15:39:40" && $2<="15:42:00"' today.log | grep -v -E "ImeTracker|CoreBack|InsetsController" | cut -c1-260`.
+  Count repeats with `grep -c`, and read the process ids to see if the process restarted.
+- **Not this:** `AbsLogger` (the Paper `log` book in `files/log/*.pt`, "Logs" screen in the app) is a separate, small log of downloads and
+  syncs. It does not hold the console or the player/read-aloud events, so it usually shows nothing for a UI problem.
+- The Share button builds a zip of the same files in `cache/debug-logs/` (readable with `run-as <package>` on debug builds). It is
+  not needed when you can read the folder above.
+- The log may contain titles, server URLs and progress. Keep copies in the agent scratchpad (not in the repo) and do not paste tokens.
 
 ## Devices and testing
 
