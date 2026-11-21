@@ -56,7 +56,7 @@
     </div>
 
     <!-- Book cover wrapper  -->
-    <div class="cover-wrapper absolute z-30 pointer-events-auto" @click="clickContainer">
+    <div class="cover-wrapper absolute z-30 pointer-events-auto" @click="clickCover">
       <div class="w-full h-full flex justify-center">
         <app-read-aloud-text v-if="showTtsText" />
         <covers-book-cover v-else-if="libraryItem || localLibraryItemCoverSrc" ref="cover" :library-item="libraryItem" :download-cover="localLibraryItemCoverSrc" :width="bookCoverWidth" :book-cover-aspect-ratio="bookCoverAspectRatio" raw @imageLoaded="coverImageLoaded" />
@@ -178,6 +178,7 @@ export default {
   data() {
     return {
       ttsSession,
+      openingReader: false,
       windowHeight: 0,
       windowWidth: 0,
       playbackSession: null,
@@ -259,7 +260,8 @@ export default {
     },
     /** The fullscreen read aloud player shows the text being read where an audiobook shows its cover */
     showTtsText() {
-      return this.isTts && this.showFullscreen && !this.tts.restored
+      // A restored (paused) session shows the text where it is once its book is open (skeleton lines until then); the cover if that failed
+      return this.isTts && this.showFullscreen && (!this.tts.restored || this.tts.preview === 'loading' || this.tts.preview === 'ready')
     },
     /** The chapter track needs to know where the chapter starts and ends in the book */
     ttsChapterMode() {
@@ -561,6 +563,32 @@ export default {
     },
     clickContainer() {
       this.expandToFullscreen()
+    },
+    /** The cover or, for read aloud, the text. Tapping the text opens the book at the cursor (the reader starts where read aloud is) */
+    async clickCover() {
+      if (!(this.showFullscreen && this.showTtsText)) return this.clickContainer()
+      if (this.openingReader) return
+      this.openingReader = true
+      const libraryItem = await this.readerLibraryItem().finally(() => (this.openingReader = false))
+      // The full screen player sits above the reader, so it is folded down to the mini player for the reader to be seen
+      if (libraryItem) {
+        this.collapseFullscreen()
+        this.$store.commit('showReader', { libraryItem, keepProgress: true })
+      } else this.$toast.error('Failed to get library item from server')
+    },
+    /**
+     * The item the reader opens: it needs the ebook file. A restored session only keeps a trimmed copy of its item (title, author, cover),
+     * which leaves the reader blank, so the whole item is loaded: the downloaded copy if there is one, else the server's.
+     */
+    async readerLibraryItem() {
+      const open = [this.tts.localLibraryItem, this.tts.libraryItem].find((item) => item?.media?.ebookFile)
+      if (open) return open
+      const localId = this.tts.localLibraryItem?.id
+      const local = localId ? await this.$db.getLocalLibraryItem(localId).catch(() => null) : null
+      if (local?.media?.ebookFile) return local
+      const id = this.tts.serverLibraryItemId || this.tts.libraryItemId
+      if (!id) return null
+      return this.$nativeHttp.get(`/api/items/${id}?expanded=1`, { connectTimeout: 5000 }).catch(() => null)
     },
     expandToFullscreen() {
       this.showFullscreen = true

@@ -2,6 +2,12 @@
   <!-- The text being read aloud, laid out in paragraphs like in the book. The spoken position stays near the middle of
        the card: what was read is above it and slowly leaves the top, what is next is below. Not interactive. -->
   <div ref="viewport" class="read-aloud-text w-full h-full relative overflow-hidden select-none pointer-events-none" :style="{ backgroundColor: 'rgba(0, 0, 0, 0.18)' }">
+    <!-- The restored session is opening the book to find the text: empty lines where it will be -->
+    <div v-if="showSkeleton" class="absolute left-0 top-0 w-full px-4 pt-10 animate-pulse">
+      <div v-for="p in 3" :key="p" class="mb-6">
+        <div v-for="(w, i) in skeletonLines" :key="i" class="h-4 rounded bg-white bg-opacity-20 mb-3" :style="{ width: w + '%' }" />
+      </div>
+    </div>
     <div ref="list" class="absolute left-0 top-0 w-full px-4" style="will-change: transform">
       <p v-for="paragraph in paragraphs" :key="paragraph.key" class="paragraph">
         <template v-for="sentence in paragraph.sentences"><span :key="sentence.id" :data-id="sentence.id" class="sentence" :class="classFor(sentence.id)">{{ sentence.text }}</span>{{ ' ' }}</template>
@@ -27,6 +33,7 @@ export default {
     return {
       /** @type {Array<{id: number, text: string, paragraph: number}>} */
       items: [],
+      skeletonLines: [96, 90, 98, 84, 94, 60],
       order: {}, // sentence id -> its position in items
       loading: false
     }
@@ -37,6 +44,9 @@ export default {
     },
     currentId() {
       return this.tts.currentSentenceId
+    },
+    showSkeleton() {
+      return this.tts.restored && this.tts.preview === 'loading'
     },
     /** Sentences grouped into the paragraphs they belong to */
     paragraphs() {
@@ -53,6 +63,10 @@ export default {
     currentId() {
       this.onSentenceChange()
       this.updateKeepAwake()
+    },
+    'tts.previewItems'(items) {
+      // The book of a restored session has been read: show the text (the ones after play are fetched from the speech engine)
+      if (items) this.load()
     },
     'tts.playing'() {
       this.updateKeepAwake()
@@ -93,7 +107,9 @@ export default {
       // Where the current sentence is on screen now: kept the same when the text is replaced
       const visual = this.cur ? this.cur.top - this.y : null
       try {
-        const result = await AbsTts.getWindow({ before: BEFORE, after: AFTER })
+        const result = this.tts.restored ? { sentences: this.tts.previewItems || [] } : await AbsTts.getWindow({ before: BEFORE, after: AFTER })
+        // Play was just pressed on a restored session: the speech engine has no text yet, so what is shown stays until the first sentence
+        if (!result.sentences?.length && this.items.length) return
         this.items = result.sentences || []
         this.order = {}
         this.items.forEach((item, i) => (this.order[item.id] = i))

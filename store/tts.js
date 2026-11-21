@@ -2,8 +2,12 @@
 export const state = () => ({
   active: false,
   playing: false,
-  /** Shown again after the app was reopened: nothing is loaded until play is pressed */
+  /** Shown again after the app was reopened: paused, nothing is sent to the speech engine until play is pressed */
   restored: false,
+  /** While restored, the book is opened to show where it is: 'idle', 'loading' (skeleton lines), 'ready' or 'failed' (the cover is shown) */
+  preview: 'idle',
+  /** The sentences around the cursor ({id, text, paragraph}) read from the book while restored */
+  previewItems: null,
   rate: 1,
   libraryItemId: null,
   /** The same book can be open as the downloaded copy or the server's: either id identifies this session */
@@ -37,9 +41,14 @@ export const getters = {
 
 export const mutations = {
   setSession(state, session) {
+    // Play was pressed on a restored session: its chapter and text stay on screen until the first sentence replaces them
+    const previous = state.restored ? state.chapters[state.currentChapterIndex] : null
     state.active = true
     state.playing = false
     state.restored = false
+    state.preview = 'idle'
+    state.previewItems = null
+    if (previous) state.currentSentenceId = null
     state.libraryItemId = session.libraryItemId
     state.serverLibraryItemId = session.serverLibraryItemId || null
     state.localLibraryItemId = session.localLibraryItemId || null
@@ -49,9 +58,11 @@ export const mutations = {
     state.author = session.author
     state.progress = session.progress || 0
     state.chapters = session.chapters || []
-    state.currentChapterIndex = -1
-    state.chapterStart = 0
-    state.chapterEnd = 0
+    state.currentChapterIndex = previous ? state.chapters.findIndex((c) => c.id === previous.id) : -1
+    if (!previous) {
+      state.chapterStart = 0
+      state.chapterEnd = 0
+    }
     state.sleepRunning = false
     state.sleepAtChapterEnd = false
     state.sleepRemaining = 0
@@ -75,10 +86,25 @@ export const mutations = {
     state.chapterEnd = 0
     state.currentSentenceId = null
     state.wordEnd = 0
+    state.preview = 'idle'
+    state.previewItems = null
+  },
+  /** The book of a restored session was opened (or is being): see `preview` in the state */
+  setPreview(state, { state: status, chapters, chapterIndex, items, currentId }) {
+    state.preview = status
+    if (status !== 'ready') return
+    state.chapters = chapters
+    state.currentChapterIndex = chapterIndex
+    state.previewItems = items
+    state.currentSentenceId = currentId
+    state.wordStart = 0
+    state.wordEnd = 0
   },
   clear(state) {
     state.active = false
     state.restored = false
+    state.preview = 'idle'
+    state.previewItems = null
     state.playing = false
     state.libraryItemId = null
     state.serverLibraryItemId = null
