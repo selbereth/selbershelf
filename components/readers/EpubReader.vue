@@ -960,15 +960,28 @@ export default {
     },
     /**
      * epub.js works out the page for the position from the old layout when the size changes, so after a rotation the page can end just
-     * before the position (the sentence being read is on the next page). Like at the start, it takes a second display to land on the right page.
+     * before the position (the sentence being read is on the next page). The position is shown again and, if it is still not on the
+     * page, the page is turned (at most twice) until it is.
      */
     showAnchorAfterResize(cfi) {
       if (!cfi) return
       clearTimeout(this.reanchorTimer)
-      this.reanchorTimer = setTimeout(() => {
+      this.reanchorTimer = setTimeout(async () => {
         if (!this.rendition || cfi !== this.readingCfi) return // the reader has moved on
-        this.relayoutUntil = Date.now() + 1500
-        this.rendition.display(cfi).catch((error) => console.error('[EpubReader] failed to show the position after a resize', error))
+        try {
+          this.relayoutUntil = Date.now() + 3000
+          await this.rendition.display(cfi)
+          const compare = new ePub.CFI()
+          for (let i = 0; i < 2 && cfi === this.readingCfi; i++) {
+            const loc = this.rendition.currentLocation()
+            if (!loc?.end?.cfi || compare.compare(cfi, loc.end.cfi) <= 0) break
+            console.log(`[EpubReader] the position is past the end of the page after a resize, turning the page ${loc.end.cfi}`)
+            this.relayoutUntil = Date.now() + 3000
+            await this.rendition.next()
+          }
+        } catch (error) {
+          console.error('[EpubReader] failed to show the position after a resize', error)
+        }
       }, 250)
     }
   },
