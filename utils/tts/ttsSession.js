@@ -12,6 +12,8 @@ const PERSIST_INTERVAL = 2000
 /** Sentences shown around the cursor while the session is restored and paused */
 const PREVIEW_BEFORE = 6
 const PREVIEW_AFTER = 14
+/** A book that has not opened this soon (a bad connection) is not waited for: the cover stays, play opens it itself */
+const PREVIEW_TIMEOUT_MS = 15000
 const RATE_STORAGE_KEY = 'ttsRate'
 /** The last read-aloud session, so the app can show it (paused) after being closed */
 const LAST_SESSION_KEY = 'ttsLastSession'
@@ -556,8 +558,26 @@ class TtsSession {
   async preview() {
     const meta = this.meta
     if (!meta || this.starting) return
-    const stale = () => !this.store.state.tts.restored || this.meta !== meta
     this.store.commit('tts/setPreview', { state: 'loading' })
+    const attempt = { timedOut: false }
+    let timer
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        attempt.timedOut = true
+        resolve()
+      }, PREVIEW_TIMEOUT_MS)
+    })
+    await Promise.race([this.runPreview(meta, attempt), timeout])
+    clearTimeout(timer)
+    // Whatever the attempt was still doing is dropped when it comes back (it checks `attempt.timedOut`)
+    if (attempt.timedOut && this.store.state.tts.restored && this.meta === meta) {
+      console.warn('[TtsSession] the restored session did not open in time, showing the cover')
+      this.store.commit('tts/setPreview', { state: 'failed' })
+    }
+  }
+
+  async runPreview(meta, attempt) {
+    const stale = () => attempt.timedOut || !this.store.state.tts.restored || this.meta !== meta
     let book = null
     try {
       if (!meta.isLocal) await this.waitForSignIn()
