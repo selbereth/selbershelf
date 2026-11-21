@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
+import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -11,6 +12,8 @@ import android.speech.tts.Voice
 import android.util.Log
 import com.audiobookshelf.app.core.CoreHost
 import com.audiobookshelf.app.core.CoreSwitch
+import com.audiobookshelf.app.device.DeviceManager
+import com.audiobookshelf.app.player.VolumeBoostManager
 import org.json.JSONObject
 import java.util.Locale
 
@@ -179,6 +182,21 @@ class TtsController(private val context: Context) {
     }
   }
 
+  /**
+   * The engine speaks into an audio session of its own choosing, which the volume boost cannot reach. Every utterance is asked to
+   * play in this session instead, and the boost (the same setting as the audiobook player's) is attached to it.
+   */
+  private val audioSessionId: Int by lazy {
+    (context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
+  }
+  private val volumeBoost = VolumeBoostManager()
+
+  /** The setting is read when sentences are queued, so a change applies within a sentence or two */
+  private fun applyVolumeBoost() {
+    volumeBoost.setAudioSessionId(audioSessionId)
+    volumeBoost.setBoost(DeviceManager.deviceData.deviceSettings?.volumeBoost ?: 0)
+  }
+
   fun init() {
     if (useFakeEngine) {
       Log.w(tag, "Using fake speech engine (debug build on emulator)")
@@ -316,7 +334,9 @@ class TtsController(private val context: Context) {
       if (useFakeEngine) {
         fakeSpeak(s)
       } else {
-        engine?.speak(s.text, TextToSpeech.QUEUE_ADD, Bundle(), utteranceKey(s.id))
+        applyVolumeBoost()
+        val params = Bundle().apply { putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, audioSessionId) }
+        engine?.speak(s.text, TextToSpeech.QUEUE_ADD, params, utteranceKey(s.id))
       }
     }
   }
@@ -510,6 +530,7 @@ class TtsController(private val context: Context) {
     }
     engine?.stop()
     engine?.shutdown()
+    volumeBoost.release()
     fakeHandler.removeCallbacksAndMessages(null)
     engine = null
     engineReady = false
