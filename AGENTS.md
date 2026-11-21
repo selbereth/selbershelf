@@ -130,6 +130,9 @@ version implements the same list. Do not put a decision in Kotlin or Swift.
   in the watch's format). `PebbleHost` runs the hub in a hidden WebView (`utils/pebble/entry.js`, bundled by `npm run build:pebble-hub`
   into `assets/pebble-hub`, part of `npm run sync`) so it works with the app's screen closed. `PebblePrimitives` is the list of primitives
   (`AudioPrimitives`, `TtsPrimitives` do the work). `QuickPlayActivity` and the debug receiver call the hub through `PebbleHost.call`.
+- Chapter skip (the watch's menu rows, commands 10 and 11): for an audiobook the hub works out the chapter start from `audio.state().session.chapters`
+  and calls `audio.seek`; for read aloud only the session's JavaScript knows the EPUB's chapters, so `tts.skipChapter` sends the `skipChapter`
+  event (`TtsController.requestChapterSkip`, through `TtsService.forwardingListener`) to whoever runs the session: `ttsSession.skipChapter`.
 - The speed has one owner per way of playing, and both save it and tell the app's screen: `PlayerNotificationService.setPlaybackSpeed`
   and `TtsController.changeRate`.
 - Change both repos together for anything that crosses the line: the UUID, message keys, command and state numbers (`protocol.js` here), and
@@ -147,7 +150,7 @@ version implements the same list. Do not put a decision in Kotlin or Swift.
   saved one before asking the server for anything.
 - Try the phone side without a watch (debug builds): `adb shell am broadcast -n com.selbereth.audiobookshelf.debug/com.audiobookshelf.app.pebble.PebbleDebugReceiver --ei command <0..9>`
   (0 status, 1 play or pause and start the most recent book, 2 skip ahead, 3 skip back, 4 volume up, 5 volume down, 6 speed up, 7 speed down,
-  8 browse with `--ei level --ei shelf --ei item`, 9 start a book with `--ei shelf --ei item --ei format`, 255 = ask). The messages it would send
+  8 browse with `--ei level --ei shelf --ei item`, 9 start a book with `--ei shelf --ei item --ei format`, 10 next chapter, 11 previous chapter, 255 = ask). The messages it would send
   to the watch are in logcat: `adb logcat -d | grep "Not connected to the Pebble app"` (key numbers are in `protocol.js`).
   Starting from a stopped app only works after
   `adb shell dumpsys deviceidle whitelist +com.selbereth.audiobookshelf.debug` (the same as setting battery usage to Unrestricted).

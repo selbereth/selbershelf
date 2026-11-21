@@ -11,6 +11,7 @@
  *   audio.playPause()        -> { loading?, title?, error? }   toggles; with nothing healthy loaded it loads the book played last
  *   audio.pause()
  *   audio.jump(forward)      the app's own skip amounts
+ *   audio.seek(seconds)      to this time in the book (chapter skips are worked out here, from `session.chapters`)
  *   audio.setSpeed(speed)    the one place the audiobook speed changes: saves it and tells the app's screen
  *   audio.start({ libraryItemId, localLibraryItemId }) -> { loading?, error? }   from the download when there is one
  *   audio.awaitPlaying()     -> { playing, error? }   waits for a started book to really play (platform workarounds live here)
@@ -19,6 +20,7 @@
  *   tts.playPause()          the running read-aloud service toggles
  *   tts.pause()
  *   tts.skip(forward)
+ *   tts.skipChapter(forward) the read-aloud session's own chapter skip (it alone knows where the EPUB's chapters are)
  *   tts.setRate(rate)        the one place the reading speed changes: saves it, applies it and tells the app's screen
  *   tts.resume(session)      opens a saved read-aloud session without the app's screen and carries on
  *   tts.startNew({ libraryItemId, localLibraryItemId, title, cfi, progress })   reads a book that was never read aloud
@@ -32,6 +34,8 @@
  */
 import { CMD, FORMAT_ASK, KEY, KIND, LEVEL, LIST_PAGE_SIZE, MAX_LABEL_LENGTH, MAX_LIST_ROWS, MAX_SPEED, MAX_TITLE_LENGTH, MIN_SPEED, MIN_TTS_SPEED, STATE } from './protocol'
 
+/** Back skips to the start of the chapter being played; within this many seconds of its start it goes to the one before (like the app's player) */
+const CHAPTER_RESTART_SECONDS = 4
 const PROGRESS_STEP_SECONDS = 20 // the bar on the watch moves in steps of this size
 const HELLO_DEDUPE_MS = 2000
 const TTS_WAIT_SECONDS = 45
@@ -216,6 +220,27 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     return status()
   }
 
+  /** Where a chapter skip from `time` goes, in seconds; null when there is nowhere to go (the last chapter, no chapters) */
+  function chapterTarget(chapters, time, forward) {
+    const list = [...(chapters || [])].sort((a, b) => a.start - b.start)
+    const index = list.findIndex((c) => time >= c.start && time < c.end)
+    if (index < 0) return null
+    if (forward) return list[index + 1] ? list[index + 1].start : null
+    if (time - list[index].start > CHAPTER_RESTART_SECONDS) return list[index].start
+    return list[Math.max(index - 1, 0)].start
+  }
+
+  async function skipChapter(forward) {
+    const { audio, tts, readAloud } = await pick()
+    if (readAloud) {
+      if (tts.live) await native.tts.skipChapter(forward) // not running: skipping has no meaning
+    } else if (audio.session) {
+      const target = chapterTarget(audio.session.chapters, Math.max(0, audio.time || 0), forward)
+      if (target !== null) await native.audio.seek(target)
+    }
+    return status()
+  }
+
   async function changeSpeed(step) {
     const { audio, tts, readAloud } = await pick()
     if (readAloud) await native.tts.setRate(nextSpeed(tts.rate, step, MIN_TTS_SPEED))
@@ -392,6 +417,10 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
         return { status: await skip(true) }
       case CMD.SKIP_BACK:
         return { status: await skip(false) }
+      case CMD.CHAPTER_NEXT:
+        return { status: await skipChapter(true) }
+      case CMD.CHAPTER_PREV:
+        return { status: await skipChapter(false) }
       case CMD.VOLUME_UP:
       case CMD.VOLUME_DOWN:
         await native.device.adjustVolume(command === CMD.VOLUME_UP ? 1 : -1)
