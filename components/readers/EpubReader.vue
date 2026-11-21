@@ -86,6 +86,7 @@ export default {
       /** The size the book is laid out for. Laying it out again for a size it already has would move the page. */
       appliedSize: null,
       resizeTimer: null,
+      reanchorTimer: null,
       /** Where the reader is, set by the reader moving (not by the book being laid out again): the book is put back here after a resize */
       readingCfi: null,
       relayoutUntil: 0,
@@ -955,6 +956,20 @@ export default {
       } finally {
         this.applyingSize = false
       }
+      this.showAnchorAfterResize(this.readingCfi)
+    },
+    /**
+     * epub.js works out the page for the position from the old layout when the size changes, so after a rotation the page can end just
+     * before the position (the sentence being read is on the next page). Like at the start, it takes a second display to land on the right page.
+     */
+    showAnchorAfterResize(cfi) {
+      if (!cfi) return
+      clearTimeout(this.reanchorTimer)
+      this.reanchorTimer = setTimeout(() => {
+        if (!this.rendition || cfi !== this.readingCfi) return // the reader has moved on
+        this.relayoutUntil = Date.now() + 1500
+        this.rendition.display(cfi).catch((error) => console.error('[EpubReader] failed to show the position after a resize', error))
+      }, 250)
     }
   },
   mounted() {
@@ -971,6 +986,7 @@ export default {
   },
   beforeDestroy() {
     clearTimeout(this.resizeTimer)
+    clearTimeout(this.reanchorTimer)
     this.saveLocationNow()
     // Read-aloud keeps playing after the reader is closed: the session owns the book
     if (this.ttsHandler) ttsSession.detachReader(this.ttsHandler)
