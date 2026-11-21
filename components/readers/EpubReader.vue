@@ -947,16 +947,26 @@ export default {
       if (fromWindow && this.appliedSize && size.width === this.appliedSize.width && Math.abs(size.height - this.appliedSize.height) <= SYSTEM_BAR_CHANGE) return
       // The same size again: laying the book out again moves the page (the first line of a page can fall onto the one before)
       if (this.appliedSize && this.appliedSize.width === size.width && this.appliedSize.height === size.height) return
+      const anchor = this.resizeAnchor()
       this.appliedSize = size
       this.applyingSize = true
       this.relayoutUntil = Date.now() + 1500
       try {
         // Re-anchor on where the reader was, so that coming back to the first size shows the first page again
-        this.rendition.resize(size.width, size.height, this.readingCfi || undefined)
+        this.rendition.resize(size.width, size.height, anchor || undefined)
       } finally {
         this.applyingSize = false
       }
-      this.showAnchorAfterResize(this.readingCfi)
+      this.showAnchorAfterResize(anchor)
+    },
+    /**
+     * What the page is kept on when the size changes: the sentence being read if it is on the page (the start of the page
+     * is not enough, at another size the sentence can fall on the next page), else where the reader is.
+     */
+    resizeAnchor() {
+      const cfi = ttsSession.currentCfi
+      if (this.ttsActive && cfi && this.isTtsSentenceVisible(this.rendition.currentLocation())) return cfi
+      return this.readingCfi
     },
     /**
      * epub.js works out the page for the position from the old layout when the size changes, so after a rotation the page can end just
@@ -966,21 +976,14 @@ export default {
     showAnchorAfterResize(cfi) {
       if (!cfi) return
       clearTimeout(this.reanchorTimer)
+      const sizeAtStart = this.appliedSize
       this.reanchorTimer = setTimeout(async () => {
-        if (!this.rendition || cfi !== this.readingCfi) return // the reader has moved on
+        if (!this.rendition || sizeAtStart !== this.appliedSize) return // the size changed again
         try {
           this.relayoutUntil = Date.now() + 3000
           await this.rendition.display(cfi)
-          try {
-            const m = this.rendition.manager
-            const where = m.currentView?.locationOf(cfi)
-            const l = this.rendition.currentLocation()
-            console.log(`[EpubReader] after resize: target ${cfi} at ${JSON.stringify(where)}, delta ${m.layout?.delta}, pageWidth ${m.layout?.pageWidth}, scrollLeft ${m.container?.scrollLeft}, scrollWidth ${m.container?.scrollWidth}, page ${l?.start?.cfi} to ${l?.end?.cfi}, pages ${l?.start?.displayed?.page}-${l?.end?.displayed?.page} of ${l?.start?.displayed?.total}`)
-          } catch (e) {
-            console.log('[EpubReader] after resize: diagnostics failed', e?.message)
-          }
           const compare = new ePub.CFI()
-          for (let i = 0; i < 2 && cfi === this.readingCfi; i++) {
+          for (let i = 0; i < 2 && sizeAtStart === this.appliedSize; i++) {
             const loc = this.rendition.currentLocation()
             if (!loc?.end?.cfi || compare.compare(cfi, loc.end.cfi) <= 0) break
             console.log(`[EpubReader] the position is past the end of the page after a resize, turning the page ${loc.end.cfi}`)
