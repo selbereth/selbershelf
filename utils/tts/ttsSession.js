@@ -451,6 +451,8 @@ class TtsSession {
       await AbsTts.addListener('sleepTimer', (data) => this.onSleepTimer(data)),
       // The speed was changed outside the screen (the watch): follow it without sending it back
       await AbsTts.addListener('rate', (data) => this.store.commit('tts/setRate', data.rate)),
+      // The Pebble watch's chapter skip: only this session knows where the chapters are
+      await AbsTts.addListener('skipChapter', (data) => this.skipChapter(data.direction)),
       await AbsTts.addListener('error', (data) => {
         console.error('[TtsSession] error', data)
         this.toast?.error(data.message || this.str('MessageTtsError'))

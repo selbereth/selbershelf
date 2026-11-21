@@ -18,7 +18,8 @@ import org.json.JSONObject
  *   adb shell am broadcast -n com.selbereth.audiobookshelf.debug/com.audiobookshelf.app.pebble.PebbleDebugReceiver --ei command 1
  *
  * command: 0 hello (status), 1 play or pause, 2 skip ahead, 3 skip back, 4 volume up, 5 volume down, 6 speed up, 7 speed down,
- * 8 browse (--ei level, --ei shelf, --ei item), 9 start a book (--ei shelf, --ei item, --ei format; 255 = ask).
+ * 8 browse (--ei level, --ei shelf, --ei item), 9 start a book (--ei shelf, --ei item, --ei format; 255 = ask),
+ * 10 next chapter, 11 previous chapter.
  * Key numbers are in utils/pebble/protocol.js. Starting from adb is not subject to the limits Android puts on starting a media
  * service from the background, so this does not show whether that works when the watch asks.
  */

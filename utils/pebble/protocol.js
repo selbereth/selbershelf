@@ -40,7 +40,9 @@ export const CMD = {
   SPEED_UP: 6,
   SPEED_DOWN: 7,
   BROWSE: 8, // a page of a list: ListLevel, ArgShelf (books) and ArgItem (first row wanted)
-  START_BOOK: 9 // ArgShelf, ArgItem, ArgFormat: start it, or answer with the formats to pick from
+  START_BOOK: 9, // ArgShelf, ArgItem, ArgFormat: start it, or answer with the formats to pick from
+  CHAPTER_NEXT: 10, // the start of the next chapter (of the book, or of the read-aloud's EPUB)
+  CHAPTER_PREV: 11 // the start of this chapter, or of the previous one when it has only just begun
 }
 
 export const STATE = { NOTHING_TO_PLAY: 0, PAUSED: 1, PLAYING: 2, LOADING: 3, ERROR: 4 }

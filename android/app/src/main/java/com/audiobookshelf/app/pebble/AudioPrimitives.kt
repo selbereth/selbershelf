@@ -123,6 +123,13 @@ class AudioPrimitives(private val context: Context) {
     withContext(Dispatchers.Main) { if (forward) service.jumpForward() else service.jumpBackward() }
   }
 
+  /** To [seconds] into the book: what a chapter skip ends in (the hub works out where the chapters are) */
+  suspend fun seek(seconds: Double) {
+    val service = player()
+    if (service == null || !service.hasBook()) return // nothing is loaded: skipping has no meaning
+    withContext(Dispatchers.Main) { service.seekPlayer((seconds * 1000).toLong()) }
+  }
+
   /** The one place the speed changes is [PlayerNotificationService.setPlaybackSpeed]: it saves it and tells the app's screen */
   suspend fun setSpeed(speed: Float) {
     val service = player() ?: return

@@ -47,6 +47,15 @@ class TtsPrimitives(private val context: Context) {
     withContext(Dispatchers.Main) { service.controller.skip("paragraph", if (forward) 1 else -1) }
   }
 
+  /**
+   * The chapters of the EPUB are known to the session's JavaScript (the app's screen or the hidden page, whichever runs it), not to the
+   * speech engine: it is asked through the event the session listens to ([TtsController.Listener.onSkipChapter]).
+   */
+  suspend fun skipChapter(forward: Boolean) {
+    val service = TtsService.instance ?: return
+    withContext(Dispatchers.Main) { service.controller.requestChapterSkip(forward) }
+  }
+
   /** [TtsController.changeRate] saves it, applies it to the voice and tells the app's screen: the same call the screen's own control ends in */
   suspend fun setRate(rate: Float) {
     val live = controller
