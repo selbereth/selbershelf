@@ -9,6 +9,11 @@ import { addHistoryEvent, EVENT } from '../ebookHistory'
 
 const SAVE_PROGRESS_INTERVAL = 15000
 const PERSIST_INTERVAL = 2000
+/**
+ * After the app comes back to the foreground the web view delivers the sentence events it missed while it was frozen, one after the
+ * other. They are held until none has arrived for this long and only the last one is shown (one page turn, one saved position).
+ */
+const RESUME_BURST_QUIET_MS = 700
 const RATE_STORAGE_KEY = 'ttsRate'
 /** The last read-aloud session, so the app can show it (paused) after being closed */
 const LAST_SESSION_KEY = 'ttsLastSession'
@@ -65,6 +70,33 @@ class TtsSession {
     this.bookFromReader = false
     /** start()/resume() is running: ignore a second tap */
     this.starting = false
+    /** The app just came back to the foreground: sentence events are collapsed into the last one (see `onSentence`) */
+    this.catchingUp = false
+    this.pendingSentence = null
+    this.droppedSentences = 0
+    this.catchUpTimer = null
+    this.onVisibility = () => {
+      if (document.hidden) return
+      this.catchingUp = true
+      this.armCatchUp()
+    }
+  }
+
+  /** (Re)start the quiet timer of the catch-up window: when it runs out the held sentence is shown */
+  armCatchUp() {
+    clearTimeout(this.catchUpTimer)
+    this.catchUpTimer = setTimeout(() => this.endCatchUp(), RESUME_BURST_QUIET_MS)
+  }
+
+  endCatchUp() {
+    clearTimeout(this.catchUpTimer)
+    this.catchUpTimer = null
+    this.catchingUp = false
+    const data = this.pendingSentence
+    const dropped = this.droppedSentences
+    this.pendingSentence = null
+    this.droppedSentences = 0
+    if (data && this.active) this.applySentence(data, dropped)
   }
 
   get active() {
@@ -377,6 +409,7 @@ class TtsSession {
     else this.forgetPersisted()
     this.addHistory(EVENT.START, startCfi)
 
+    document.addEventListener('visibilitychange', this.onVisibility)
     this.nativeListeners = [
       await AbsTts.addListener('sentence', (data) => this.onSentence(data)),
       // iOS reports the length of the word, Android where it ends
@@ -707,6 +740,11 @@ class TtsSession {
     this.sleepEndsAt = 0
     this.nativeListeners.forEach((l) => l.remove())
     this.nativeListeners = []
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    clearTimeout(this.catchUpTimer)
+    this.catchingUp = false
+    this.pendingSentence = null
+    this.droppedSentences = 0
     this.sentenceHandlers.forEach((h) => h.onStopped?.())
     // The reader that handed over its Book still uses it while it is open
     if (!(this.bookFromReader && this.readerAttached)) {
@@ -777,7 +815,7 @@ class TtsSession {
   }
 
   /** Chapter for the spine item being read: the last table of contents entry at or before it */
-  updateCurrentChapter(spine) {
+  updateCurrentChapter(spine, extraSentences = 0) {
     if (typeof spine !== 'number') return
     const chapters = this.store.state.tts.chapters
     let index = -1
@@ -787,7 +825,7 @@ class TtsSession {
       this.store.commit('tts/setChapterRange', this.chapterRange(index))
       this.sentencesIntoChapter = 0
     }
-    this.sentencesIntoChapter = (this.sentencesIntoChapter || 0) + 1
+    this.sentencesIntoChapter = (this.sentencesIntoChapter || 0) + 1 + extraSentences
     this.currentSpine = spine
   }
 
@@ -805,9 +843,22 @@ class TtsSession {
   }
 
   onSentence(data) {
+    // Back from the background: the missed sentences arrive in a burst. Showing each one made the reader turn through every page
+    // that was read meanwhile and save the position for each. Keep the newest and show it once the burst is over.
+    if (this.catchingUp) {
+      if (this.pendingSentence) this.droppedSentences++
+      this.pendingSentence = data
+      this.currentCfi = data.cfi
+      this.armCatchUp()
+      return
+    }
+    this.applySentence(data)
+  }
+
+  applySentence(data, dropped = 0) {
     this.currentCfi = data.cfi
     this.store.commit('tts/setCurrentSentence', data.id)
-    this.updateCurrentChapter(data.spine)
+    this.updateCurrentChapter(data.spine, dropped)
     this.sentenceHandlers.forEach((h) => h.onSentence(data))
 
     if (this.book?.locations?.length()) {
