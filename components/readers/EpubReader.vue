@@ -971,6 +971,14 @@ export default {
         try {
           this.relayoutUntil = Date.now() + 3000
           await this.rendition.display(cfi)
+          try {
+            const m = this.rendition.manager
+            const where = m.currentView?.locationOf(cfi)
+            const l = this.rendition.currentLocation()
+            console.log(`[EpubReader] after resize: target ${cfi} at ${JSON.stringify(where)}, delta ${m.layout?.delta}, pageWidth ${m.layout?.pageWidth}, scrollLeft ${m.container?.scrollLeft}, scrollWidth ${m.container?.scrollWidth}, page ${l?.start?.cfi} to ${l?.end?.cfi}, pages ${l?.start?.displayed?.page}-${l?.end?.displayed?.page} of ${l?.start?.displayed?.total}`)
+          } catch (e) {
+            console.log('[EpubReader] after resize: diagnostics failed', e?.message)
+          }
           const compare = new ePub.CFI()
           for (let i = 0; i < 2 && cfi === this.readingCfi; i++) {
             const loc = this.rendition.currentLocation()
