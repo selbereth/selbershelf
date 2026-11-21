@@ -564,10 +564,25 @@ export default {
       this.expandToFullscreen()
     },
     /** The cover or, for read aloud, the text. Tapping the text opens the book at the cursor (the reader starts where read aloud is) */
-    clickCover() {
+    async clickCover() {
       if (!(this.showFullscreen && this.showTtsText)) return this.clickContainer()
-      const libraryItem = this.tts.localLibraryItem || this.tts.libraryItem
+      const libraryItem = await this.readerLibraryItem()
       if (libraryItem) this.$store.commit('showReader', { libraryItem, keepProgress: true })
+      else this.$toast.error('Failed to get library item from server')
+    },
+    /**
+     * The item the reader opens: it needs the ebook file. A restored session only keeps a trimmed copy of its item (title, author, cover),
+     * which leaves the reader blank, so the whole item is loaded: the downloaded copy if there is one, else the server's.
+     */
+    async readerLibraryItem() {
+      const open = [this.tts.localLibraryItem, this.tts.libraryItem].find((item) => item?.media?.ebookFile)
+      if (open) return open
+      const localId = this.tts.localLibraryItem?.id
+      const local = localId ? await this.$db.getLocalLibraryItem(localId).catch(() => null) : null
+      if (local?.media?.ebookFile) return local
+      const id = this.tts.serverLibraryItemId || this.tts.libraryItemId
+      if (!id) return null
+      return this.$nativeHttp.get(`/api/items/${id}?expanded=1`, { connectTimeout: 5000 }).catch(() => null)
     },
     expandToFullscreen() {
       this.showFullscreen = true
