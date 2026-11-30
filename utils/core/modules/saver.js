@@ -105,6 +105,20 @@ export function saverModule(bridge, {
     }
   }
 
+  /**
+   * Kotlin reads DeviceManager.checkConnectivity at every sync (MediaProgressSyncer.kt:249), while the metered flag comes from the
+   * network callback (PlayerNotificationService.isUnmeteredNetwork). So `connected` is read again here; `metered` stays the
+   * event's. Without this, a wrong first read with no later network change kept every send off (vault question 2026-11-06).
+   */
+  async function refreshConnected() {
+    try {
+      const d = await bridge.call('system', 'network', {})
+      if (d && typeof d.connected === 'boolean') net = { ...net, connected: d.connected }
+    } catch (e) {
+      log('saver: system.network failed: ' + (e && e.message))
+    }
+  }
+
   async function open(next) {
     if (session && session.id === next.id) return
     if (session) await db.serial(() => db.store.delete(C.openSession, session.id))
@@ -224,6 +238,7 @@ export function saverModule(bridge, {
    */
   async function sync(at, positionSec, shouldSyncServer) {
     if (accountedT == null) return null // :227-230 last sync time is not set
+    await refreshConnected() // :249 hasNetworkConnection is read at each sync, not only when the network changes
     const diff = at - accountedT
     if (diff < MIN_LISTEN_MS) return null // :232-235
     const secs = Math.floor(diff / 1000) // :236
