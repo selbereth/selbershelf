@@ -87,11 +87,18 @@ export function saverModule(bridge, {
     bridge.on('system', 'network', (d) => {
       net = { connected: d.connected === true, metered: d.metered !== false }
     })
-    bridge.on('session', 'opened', (d) => enqueue(() => open(d.session)))
+    let heardOpen = false
+    bridge.on('session', 'opened', (d) => {
+      heardOpen = true
+      enqueue(() => open(d.session))
+    })
     bridge.on('player', 'state', (d, t) => enqueue(() => onState(d, t ?? now())))
     return enqueue(async () => {
       await refreshNetwork()
-      await doRestore()
+      // A session opened while the core was starting is replayed by native, with its play and pause times. Those events
+      // count the seconds; a restore here would open the same session from getState first and start its window at now(),
+      // so the replayed seconds before it would be lost (iOS: the app's player can start before the core is ready).
+      if (!heardOpen) await doRestore()
     })
   }
 

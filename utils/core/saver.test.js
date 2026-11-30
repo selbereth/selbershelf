@@ -478,6 +478,38 @@ const tests = {
     const t = setup({ native: { live: false, sessionId: null, playing: false } })
     await t.idle()
     assert.strictEqual(t.saver.snapshot().sessionId, null)
+  },
+
+  async 'slow core start: a session played before the core was ready is counted once, from the replayed event times (iOS app player)'() {
+    // The core becomes ready at T0 + 20 s. Native queued: opened, playing at T0, paused at T0 + 10 s, playing at T0 + 15 s, and
+    // replays them in order once the core is ready. Native's player is playing then, so getState would also offer the session.
+    const t = setup({ net: OFFLINE, native: { playing: true, positionSec: 25, session: book() } })
+    t.clock.t = T0 + 20000
+    t.opened(book())
+    t.state({ reason: 'playing', sessionId: 'ps1', playing: true, positionSec: 0 }, T0)
+    t.state({ reason: 'paused', sessionId: 'ps1', playing: false, positionSec: 10 }, T0 + 10000)
+    t.state({ reason: 'playing', sessionId: 'ps1', playing: true, positionSec: 10 }, T0 + 15000)
+    await t.idle()
+    assert.ok(!t.calls.some((c) => c.connector === 'player' && c.method === 'getState'), 'no restore over the replayed session')
+    assert.strictEqual(t.store.playbackSession.ps1.timeListening, 10, 'the pause saved the 10 s played before the core was ready')
+    t.native.positionSec = 30
+    t.tickAt(T0 + 30000)
+    await t.idle()
+    assert.strictEqual(t.store.playbackSession.ps1.timeListening, 25, '10 s + 15 s, each second once')
+    assert.strictEqual(t.store.playbackSession.ps1.currentTime, 30)
+  },
+
+  async 'slow core start, replayed close: the paused session is saved and a server session is closed'() {
+    const t = setup({ net: OFFLINE, native: { live: false, sessionId: null, playing: false } })
+    t.clock.t = T0 + 30000
+    t.opened(book())
+    t.state({ reason: 'playing', sessionId: 'ps1', playing: true, positionSec: 0 }, T0)
+    t.state({ reason: 'paused', sessionId: 'ps1', playing: false, positionSec: 12 }, T0 + 12000)
+    t.state({ reason: 'closed', sessionId: 'ps1', playing: false, positionSec: 12 }, T0 + 13000)
+    await t.idle()
+    assert.strictEqual(t.store.playbackSession.ps1.timeListening, 12)
+    assert.deepStrictEqual(t.sent.close, [{ playbackSessionId: 'ps1' }])
+    assert.strictEqual(t.saver.snapshot().sessionId, null)
   }
 }
 
