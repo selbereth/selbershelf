@@ -399,9 +399,10 @@ const AbsDatabasePlugin = registerPlugin('AbsDatabase', {
 })
 
 /**
- * On Android the database is in the JS core (utils/core/modules/db.js): these calls go there with the same arguments and results
+ * On Android and iOS the database is in the JS core (utils/core/modules/db.js): these calls go there with the same arguments and results
  * the native plugin had. `updateLocalMediaProgressFinished` is the core's progress module (it also calls the server).
- * `syncLocalSessionsWithServer` is in the core's sync module. The token events come from the core. iOS keeps the native plugin.
+ * `syncLocalSessionsWithServer` is in the core's sync module. The token events come from the core. iOS does the same (the core store is
+ * its only database), and also hears the token events of its native requests.
  */
 const coreMethods = new Set([
   'getDeviceData', 'getLocalFolders', 'getLocalFolder', 'getLocalLibraryItem', 'getLocalLibraryItemByLId', 'getLocalLibraryItems',
@@ -413,8 +414,9 @@ const coreMethods = new Set([
 
 const coreEvents = new Set(['onTokenRefresh', 'onTokenRefreshFailure'])
 
+const platform = Capacitor.getPlatform()
 const AbsDatabase =
-  Capacitor.getPlatform() === 'android'
+  platform === 'android' || platform === 'ios'
     ? new Proxy(AbsDatabasePlugin, {
         get(target, prop) {
           if (coreMethods.has(prop)) return (args) => callCore('db.' + prop, args || {}, 30000)
@@ -425,7 +427,9 @@ const AbsDatabase =
             return (name, handler) => {
               if (!coreEvents.has(name)) return target.addListener(name, handler)
               const off = onCore((event, data) => event === name && handler(data))
-              return off.then((fn) => ({ remove: fn }))
+              if (platform !== 'ios') return off.then((fn) => ({ remove: fn }))
+              // iOS: native also refreshes tokens for its own requests (ApiClient.swift) and tells the plugin's listeners
+              return Promise.all([off, target.addListener(name, handler)]).then(([fn, native]) => ({ remove: () => { fn(); native.remove() } }))
             }
           return target[prop]
         }
