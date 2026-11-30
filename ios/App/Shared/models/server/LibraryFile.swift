@@ -6,11 +6,10 @@
 //
 
 import Foundation
-import RealmSwift
 
 class LibraryFile: EmbeddedObject, Codable {
-    @Persisted var ino: String = ""
-    @Persisted var metadata: FileMetadata?
+    var ino: String = ""
+    var metadata: FileMetadata?
     
     private enum CodingKeys : String, CodingKey {
         case ino, metadata

@@ -25,11 +25,6 @@ PODS:
     - Capacitor
   - CordovaPlugins (6.2.1):
     - CapacitorCordova
-  - Realm (10.54.6):
-    - Realm/Headers (= 10.54.6)
-  - Realm/Headers (10.54.6)
-  - RealmSwift (10.54.6):
-    - Realm (= 10.54.6)
   - WebnativellcCapacitorFilesharer (7.0.4):
     - Capacitor
 
@@ -48,14 +43,11 @@ DEPENDENCIES:
   - "CapacitorPreferences (from `../../node_modules/@capacitor/preferences`)"
   - "CapacitorStatusBar (from `../../node_modules/@capacitor/status-bar`)"
   - CordovaPlugins (from `../capacitor-cordova-ios-plugins`)
-  - RealmSwift (~> 10)
   - "WebnativellcCapacitorFilesharer (from `../../node_modules/@webnativellc/capacitor-filesharer`)"
 
 SPEC REPOS:
   trunk:
     - Alamofire
-    - Realm
-    - RealmSwift
 
 EXTERNAL SOURCES:
   Capacitor:
@@ -102,10 +94,8 @@ SPEC CHECKSUMS:
   CapacitorPreferences: 6c98117d4d7508034a4af9db64d6b26fc75d7b94
   CapacitorStatusBar: 416e9e53fd6397e668d4a181cd2131617d949bd6
   CordovaPlugins: 2ecbba09775516c41764dbf78ade612427311b7e
-  Realm: b1b3bc68162fa242132eb7eefbf91d7c40f36a85
-  RealmSwift: 456cfd82a4f23dff8e3456980999331ab69bbf3e
   WebnativellcCapacitorFilesharer: e3a5930240633db3335040251d66aac6762ff111
 
-PODFILE CHECKSUM: 7c6ba11a0dd69d6a6fb454b6209a7ad9072efe37
+PODFILE CHECKSUM: 0e2bdec108cb8a715f6cff101196b22ed666dc48
 
 COCOAPODS: 1.16.2

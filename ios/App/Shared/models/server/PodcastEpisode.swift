@@ -6,21 +6,20 @@
 //
 
 import Foundation
-import RealmSwift
 
 class PodcastEpisode: EmbeddedObject, Codable {
-    @Persisted var id: String = ""
-    @Persisted var index: Int?
-    @Persisted var episode: String?
-    @Persisted var episodeType: String?
-    @Persisted var title: String = "Unknown"
-    @Persisted var subtitle: String?
-    @Persisted var desc: String?
-    @Persisted var audioFile: AudioFile?
-    @Persisted var audioTrack: AudioTrack?
-    @Persisted var chapters = List<Chapter>()
-    @Persisted var duration: Double?
-    @Persisted var size: Int?
+    var id: String = ""
+    var index: Int?
+    var episode: String?
+    var episodeType: String?
+    var title: String = "Unknown"
+    var subtitle: String?
+    var desc: String?
+    var audioFile: AudioFile?
+    var audioTrack: AudioTrack?
+    var chapters = List<Chapter>()
+    var duration: Double?
+    var size: Int?
     var serverEpisodeId: String { self.id }
     
     private enum CodingKeys : String, CodingKey {

@@ -29,8 +29,12 @@ target 'Audiobookshelf' do
   capacitor_pods
   # Add your Pods here
   
-  pod 'RealmSwift', '~> 10'
   pod 'Alamofire', '~> 5.5'
+
+  # The unit tests import the app (@testable), so they need the app's pods on their search paths
+  target 'AudiobookshelfUnitTests' do
+    inherit! :search_paths
+  end
 end
 
 

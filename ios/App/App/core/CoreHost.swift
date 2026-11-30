@@ -35,7 +35,15 @@ final class CoreHost {
     /// Loads the core once. Safe to call again.
     func start() {
         CoreSwitch.freeze()
-        queue.async {
+        #if DEBUG
+        // DEBUG only: `-core.startDelayMs 20000` at launch starts the core that much later, to test a slow core start (events
+        // and calls up wait in `queued` and are replayed in order, with the time they happened)
+        let delayMs = max(0, UserDefaults.standard.integer(forKey: "core.startDelayMs"))
+        if delayMs > 0 { NSLog("[core] DEBUG start delayed by %d ms", delayMs) }
+        #else
+        let delayMs = 0
+        #endif
+        queue.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
             if self.started { return }
             self.started = true
             self.create()

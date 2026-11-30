@@ -6,21 +6,22 @@
 //
 
 import Foundation
-import RealmSwift
 
+/// Saving goes to the app's one database, the core store (StoreDatabase.swift). The model classes are plain objects: no Realm is opened.
 extension Object {
     func save() throws {
-        let realm = try Realm()
-        try realm.write {
-            realm.add(self, update: .modified)
-        }
+        guard try StoreDatabase.shared.saveOwned(self) else { throw StoreDatabaseError.notStored }
     }
-    
+
+    /// Changes the object, then saves it (the name is kept from the Realm days, when this was a write transaction)
     func update(handler: () -> Void) throws {
-        try self.realm?.write {
-            handler()
-        }
+        handler()
+        try StoreDatabase.shared.saveOwned(self)
     }
+
+    /// Kept for the callers written for Realm: an object that is not in a Realm is its own frozen and thawed copy
+    func freezeIfManaged() -> Self { self }
+    func thawIfManaged() -> Self? { self }
 }
 
 extension EmbeddedObject {
@@ -38,8 +39,7 @@ protocol Deletable {
 
 extension Deletable where Self: Object {
     func delete() throws {
-        try self.realm?.write {
-            self.realm?.delete(self)
-        }
+        if let session = self as? PlaybackSession { return try StoreDatabase.shared.deletePlaybackSession(id: session.id) }
+        throw StoreDatabaseError.notStored
     }
 }

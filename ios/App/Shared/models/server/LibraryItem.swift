@@ -6,29 +6,28 @@
 //
 
 import Foundation
-import RealmSwift
 
 class LibraryItem: Object, Codable {
-    @Persisted var id: String = ""
-    @Persisted var ino: String = ""
-    @Persisted var libraryId: String = ""
-    @Persisted var folderId: String = ""
-    @Persisted var path: String = ""
-    @Persisted var relPath: String = ""
-    @Persisted var isFile: Bool = true
-    @Persisted var mtimeMs: Int = 0
-    @Persisted var ctimeMs: Int = 0
-    @Persisted var birthtimeMs: Int = 0
-    @Persisted var addedAt: Int = 0
-    @Persisted var updatedAt: Int = 0
-    @Persisted var lastScan: Int?
-    @Persisted var scanVersion: String?
-    @Persisted var isMissing: Bool = false
-    @Persisted var isInvalid: Bool = false
-    @Persisted var mediaType: String = ""
-    @Persisted var media: MediaType?
-    @Persisted var libraryFiles = List<LibraryFile>()
-    @Persisted var userMediaProgress: MediaProgress?
+    var id: String = ""
+    var ino: String = ""
+    var libraryId: String = ""
+    var folderId: String = ""
+    var path: String = ""
+    var relPath: String = ""
+    var isFile: Bool = true
+    var mtimeMs: Int = 0
+    var ctimeMs: Int = 0
+    var birthtimeMs: Int = 0
+    var addedAt: Int = 0
+    var updatedAt: Int = 0
+    var lastScan: Int?
+    var scanVersion: String?
+    var isMissing: Bool = false
+    var isInvalid: Bool = false
+    var mediaType: String = ""
+    var media: MediaType?
+    var libraryFiles = List<LibraryFile>()
+    var userMediaProgress: MediaProgress?
     
     private enum CodingKeys : String, CodingKey {
         case id, ino, libraryId, folderId, path, relPath, isFile, mtimeMs, ctimeMs, birthtimeMs, addedAt, updatedAt, lastScan, scanVersion, isMissing, isInvalid, mediaType, media, libraryFiles, userMediaProgress

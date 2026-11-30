@@ -6,20 +6,12 @@
 //
 
 import Foundation
-import RealmSwift
 
 class Store {
     public static var serverConfig: ServerConnectionConfig? {
         get {
-            do {
-                // Fetch each time, as holding onto a live or frozen realm object is bad
-                let index = Database.shared.getLastActiveConfigIndex()
-                let realm = try Realm()
-                return realm.objects(ServerConnectionConfig.self).first(where: { $0.index == index })
-            } catch {
-                debugPrint(error)
-                return nil
-            }
+            // The current connection of the core store's device record, with its access token from Keychain
+            return StoreDatabase.shared.currentServerConfig()
         }
         set(updated) {
             if updated != nil {

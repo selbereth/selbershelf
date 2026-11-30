@@ -1,6 +1,5 @@
 import UIKit
 import Capacitor
-import RealmSwift
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -10,6 +9,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Override point for customization after application launch.
+
+        // The app's one database is the core store (StoreDatabase.swift); no Realm file is opened any more. An old default.realm stays on
+        // disk untouched (see the vault note audiobookshelf-core-refactor-ios-store-move).
 
         // The JS core (JavaScriptCore). The ping is a call up: native asks, the core answers through answerUp.
         CoreConnectors.registerDefaults()
@@ -21,74 +23,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         CoreDebugProbes.runAtLaunch()
         CoreDebugProbes.runServer()
         #endif
-
-        let configuration = Realm.Configuration(
-            schemaVersion: 21,
-            migrationBlock: { [weak self] migration, oldSchemaVersion in
-                if (oldSchemaVersion < 1) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)")
-                    migration.enumerateObjects(ofType: DeviceSettings.className()) { oldObject, newObject in
-                        newObject?["enableAltView"] = false
-                    }
-                }
-                if (oldSchemaVersion < 4) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Reindexing server configs")
-                    var indexCounter = 1
-                    migration.enumerateObjects(ofType: ServerConnectionConfig.className()) { oldObject, newObject in
-                        newObject?["index"] = indexCounter
-                        indexCounter += 1
-                    }
-                }
-                if (oldSchemaVersion < 5) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding lockOrientation setting")
-                    migration.enumerateObjects(ofType: DeviceSettings.className()) { oldObject, newObject in
-                        newObject?["lockOrientation"] = "NONE"
-                    }
-                }
-                if (oldSchemaVersion < 6) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding hapticFeedback setting")
-                    migration.enumerateObjects(ofType: DeviceSettings.className()) { oldObject, newObject in
-                        newObject?["hapticFeedback"] = "LIGHT"
-                    }
-                }
-                if (oldSchemaVersion < 15) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding languageCode setting")
-                    migration.enumerateObjects(ofType: DeviceSettings.className()) { oldObject, newObject in
-                        newObject?["languageCode"] = "en-us"
-                    }
-                }
-                if (oldSchemaVersion < 16) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding chapterTrack setting")
-                    migration.enumerateObjects(ofType: PlayerSettings.className()) { oldObject, newObject in
-                        newObject?["chapterTrack"] = false
-                    }
-                }
-                if (oldSchemaVersion < 17) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding downloadUsingCellular and streamingUsingCellular settings")
-                    migration.enumerateObjects(ofType: PlayerSettings.className()) { oldObject, newObject in
-                        newObject?["downloadUsingCellular"] = "ALWAYS"
-                        newObject?["streamingUsingCellular"] = "ALWAYS"
-                    }
-                }
-                if (oldSchemaVersion < 18) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding disableSleepTimerFadeOut settings")
-                    migration.enumerateObjects(ofType: PlayerSettings.className()) { oldObject, newObject in
-                        newObject?["disableSleepTimerFadeOut"] = false
-                    }
-                }
-                if (oldSchemaVersion < 20) {
-                    AbsLogger.info(message: "Realm schema version was \(oldSchemaVersion)... Adding version to ServerConnectionConfigs")
-                    migration.enumerateObjects(ofType: ServerConnectionConfig.className()) { oldObject, newObject in
-                        newObject?["version"] = ""
-                    }
-                }
-                if (oldSchemaVersion < 21) {
-                    // One-time wipe of accumulated logs that were freezing the app on load/clear
-                    migration.deleteData(forType: LogEntry.className())
-                }
-            }
-        )
-        Realm.Configuration.defaultConfiguration = configuration
 
         return true
     }

@@ -6,22 +6,21 @@
 //
 
 import Foundation
-import RealmSwift
 
 class LocalLibraryItem: Object, Codable {
-    @Persisted(primaryKey: true) var id: String = "local_\(UUID().uuidString)"
-    @Persisted var basePath: String = ""
-    @Persisted var _contentUrl: String?
-    @Persisted var isInvalid: Bool = false
-    @Persisted var mediaType: String = ""
-    @Persisted var media: MediaType?
-    @Persisted var localFiles = List<LocalFile>()
-    @Persisted var _coverContentUrl: String?
-    @Persisted var isLocal: Bool = true
-    @Persisted var serverConnectionConfigId: String?
-    @Persisted var serverAddress: String?
-    @Persisted var serverUserId: String?
-    @Persisted(indexed: true) var libraryItemId: String?
+    var id: String = "local_\(UUID().uuidString)"
+    var basePath: String = ""
+    var _contentUrl: String?
+    var isInvalid: Bool = false
+    var mediaType: String = ""
+    var media: MediaType?
+    var localFiles = List<LocalFile>()
+    var _coverContentUrl: String?
+    var isLocal: Bool = true
+    var serverConnectionConfigId: String?
+    var serverAddress: String?
+    var serverUserId: String?
+    var libraryItemId: String?
 
     var contentUrl: String? {
         if let path = _contentUrl {
@@ -137,7 +136,7 @@ extension LocalLibraryItem {
                 }
             }
         } else if ( self.isPodcast ) {
-            let episodes = List<PodcastEpisode>()
+            var episodes = List<PodcastEpisode>()
             for episode in fromMedia.episodes {
                 // Filter out episodes not downloaded
                 let episodeIsDownloaded = episode.audioTrack?.setLocalInfo(filenameIdMap: fileIdByFilename, serverIndex: 0) ?? false
@@ -171,14 +170,14 @@ extension LocalLibraryItem {
         let mediaProgress = Database.shared.getLocalMediaProgress(localMediaProgressId: mediaProgressId)
         
         let mediaMetadata = Metadata.detachCopy(of: self.media?.metadata)
-        let chapters = List<Chapter>()
+        var chapters = List<Chapter>()
         self.media?.chapters.forEach { chapter in chapters.append(Chapter.detachCopy(of: chapter)!) }
         let authorName = mediaMetadata?.authorDisplayName
         
         var duration = getDuration()
         var displayTitle = mediaMetadata?.title
 
-        let audioTracks = List<AudioTrack>()
+        var audioTracks = List<AudioTrack>()
         if let episode = episode, let track = episode.audioTrack {
             audioTracks.append(AudioTrack.detachCopy(of: track)!)
             duration = track.duration
@@ -215,9 +214,6 @@ extension LocalLibraryItem {
     }
     
     func delete() throws {
-        try self.realm?.write {
-            self.realm?.delete(self.localFiles)
-            self.realm?.delete(self)
-        }
+        try StoreDatabase.shared.deleteLocalLibraryItem(id: self.id)
     }
 }

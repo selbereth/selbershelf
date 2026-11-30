@@ -6,14 +6,13 @@
 //
 
 import Foundation
-import RealmSwift
 
 class LocalFile: Object, Codable {
-    @Persisted(primaryKey: true) var id: String = UUID().uuidString
-    @Persisted var filename: String?
-    @Persisted var _contentUrl: String = ""
-    @Persisted var mimeType: String?
-    @Persisted var size: Int = 0
+    var id: String = UUID().uuidString
+    var filename: String?
+    var _contentUrl: String = ""
+    var mimeType: String?
+    var size: Int = 0
 
     var contentUrl: String { AbsDownloader.itemDownloadFolder(path: _contentUrl)!.absoluteString }
     var contentPath: URL { AbsDownloader.itemDownloadFolder(path: _contentUrl)! }

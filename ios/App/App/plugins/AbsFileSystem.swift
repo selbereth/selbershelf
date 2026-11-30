@@ -107,7 +107,7 @@ public class AbsFileSystem: CAPPlugin, CAPBridgedPlugin {
                     do {
                         if let fileIndex = item.localFiles.firstIndex(where: { $0.id == trackLocalFileId }) {
                             try FileManager.default.removeItem(at: item.localFiles[fileIndex].contentPath)
-                            item.realm?.delete(item.localFiles[fileIndex])
+                            item.localFiles.remove(at: fileIndex)
                             if item.isPodcast, let media = item.media {
                                 if let episodeIndex = media.episodes.firstIndex(where: { $0.audioTrack?.localFileId == trackLocalFileId }) {
                                     media.episodes.remove(at: episodeIndex)

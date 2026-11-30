@@ -6,18 +6,17 @@
 //
 
 import Foundation
-import RealmSwift
 
 class AudioTrack: EmbeddedObject, Codable {
-    @Persisted var index: Int?
-    @Persisted var startOffset: Double?
-    @Persisted var duration: Double = 0
-    @Persisted var title: String?
-    @Persisted var contentUrl: String?
-    @Persisted var mimeType: String = ""
-    @Persisted var metadata: FileMetadata?
-    @Persisted var localFileId: String?
-    @Persisted var serverIndex: Int?
+    var index: Int?
+    var startOffset: Double?
+    var duration: Double = 0
+    var title: String?
+    var contentUrl: String?
+    var mimeType: String = ""
+    var metadata: FileMetadata?
+    var localFileId: String?
+    var serverIndex: Int?
     
     var endOffset: Double? {
         if let startOffset = startOffset {

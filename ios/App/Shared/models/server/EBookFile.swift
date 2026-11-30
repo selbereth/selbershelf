@@ -6,14 +6,13 @@
 //
 
 import Foundation
-import RealmSwift
 
 class EBookFile: EmbeddedObject, Codable {
-    @Persisted var ino: String = ""
-    @Persisted var metadata: FileMetadata?
-    @Persisted var ebookFormat: String
-    @Persisted var _contentUrl: String?
-    @Persisted var localFileId: String?
+    var ino: String = ""
+    var metadata: FileMetadata?
+    var ebookFormat: String = ""
+    var _contentUrl: String?
+    var localFileId: String?
     
     var contentUrl: String? {
         if let path = _contentUrl {

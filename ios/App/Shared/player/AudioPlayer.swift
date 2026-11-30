@@ -9,7 +9,6 @@ import Foundation
 import AVFoundation
 import UIKit
 import MediaPlayer
-import RealmSwift
 
 enum PlayMethod: Int {
     case directplay = 0
@@ -148,6 +147,9 @@ class AudioPlayer: NSObject {
             AbsLogger.error(message: "Failed to set AVAudioSession inactive", error: error)
         }
         
+        // The core's saver closes the session (sync, then the server's close for a streamed session)
+        self.report("closed")
+
         self.removeAudioSessionNotifications()
         DispatchQueue.runOnMainQueue {
             UIApplication.shared.endReceivingRemoteControlEvents()
@@ -203,24 +205,11 @@ class AudioPlayer: NSObject {
             self.removeTimeObservers()
             
             let timeScale = CMTimeScale(NSEC_PER_SEC)
-            // Save the current time every 15 seconds
-            var seconds = 15.0
-            var time = CMTime(seconds: Double(seconds), preferredTimescale: timeScale)
-            self.timeObserverToken = self.audioPlayer.addPeriodicTimeObserver(forInterval: time, queue: self.queue) { [weak self] time in
-                guard let self = self else { return }
-                guard self.isInitialized() else { return }
-                
-                guard let currentTime = self.getCurrentTime() else { return }
-                let isPlaying = self.isPlaying()
-                
-                Task {
-                    // Let the player update the current playback positions
-                    await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: isPlaying, isStopping: false)
-                }
-            }
+            // Progress is saved and sent by the JS core (utils/core/modules/saver.js): its 15 s tick reads the position through
+            // PlayerConnector (getPosition), and this player reports play, pause, seek and close as `player state` events.
             // Update the sleep timer every second
-            seconds = 1.0
-            time = CMTime(seconds: Double(seconds), preferredTimescale: timeScale)
+            let seconds = 1.0
+            let time = CMTime(seconds: Double(seconds), preferredTimescale: timeScale)
             self.sleepTimerObserverToken = self.audioPlayer.addPeriodicTimeObserver(forInterval: time, queue: self.queue) { [weak self] time in
                 guard let self = self else { return }
                 if self.isSleepTimerSet() {
@@ -292,7 +281,7 @@ class AudioPlayer: NSObject {
             // Start the player, if requested
             if self.playWhenReady {
                 self.playWhenReady = false
-                self.play(allowSeekBack: false, isInitializing: true)
+                self.play(isInitializing: true)
             } else {
                 // Mark the player as ready
                 self.status = .paused
@@ -304,18 +293,17 @@ class AudioPlayer: NSObject {
     }
     
     // MARK: - Methods
-    public func play(allowSeekBack: Bool = false, isInitializing: Bool = false) {
+    /// Starts or resumes playback at the session's position. The resume rewind after a pause is the core's rule
+    /// (utils/core/modules/player.js): it hears the `playing` event and asks PlayerConnector for `seekBackward`.
+    public func play(isInitializing: Bool = false) {
         guard self.isInitialized() || isInitializing else { return }
         guard let session = self.getPlaybackSession() else {
             NotificationCenter.default.post(name: NSNotification.Name(PlayerEvents.failed.rawValue), object: nil)
             return
         }
-        
-        // Determine where we are starting playback
-        let currentTime = allowSeekBack ? PlayerTimeUtils.calcSeekBackTime(currentTime: session.currentTime, lastPlayedMs: session.updatedAt) : session.currentTime
-        
-        // Sync our new playback position
-        Task { await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: self.isPlaying(), isStopping: false) }
+
+        // Where playback starts: the session's start position for a new player, else where this player is now
+        let currentTime = isInitializing ? session.currentTime : (self.getCurrentTime() ?? session.currentTime)
 
         // Start playback, with a seek, for as smooth a scrub bar start as possible
         let currentTrackStartOffset = session.audioTracks[self.currentTrackIndex].startOffset ?? 0.0
@@ -338,6 +326,7 @@ class AudioPlayer: NSObject {
             self.rateManager.handlePlayEvent()
         }
         self.status = .playing
+        self.report("playing")
 
         // Update the progress
         self.updateNowPlaying()
@@ -354,16 +343,40 @@ class AudioPlayer: NSObject {
             self.audioPlayer.pause()
         }
         self.markAudioSessionAs(active: false)
-        
-        Task {
-            if let currentTime = self.getCurrentTime() {
-                await PlayerProgress.shared.syncFromPlayer(currentTime: currentTime, includesPlayProgress: self.isPlaying(), isStopping: true)
-            }
+
+        // The position to resume from (memory only: the core's saver saves and sends progress on the `paused` event)
+        if let currentTime = self.getCurrentTime(), !currentTime.isNaN, let session = self.getPlaybackSession() {
+            session.currentTime = currentTime
         }
-        
-        
+
         self.status = .paused
+        self.report("paused")
         updateNowPlaying()
+    }
+
+    // MARK: - Reports to the JS core (facts only; the core decides: utils/core/modules/saver.js, player.js)
+
+    /// Whether the last report said playing (each change is reported once). PlayerConnector answers `playing` with it.
+    private(set) var reportedPlaying = false
+
+    /// `player state {reason, sessionId, playing, positionSec, rate, atMs}` for this player. playing and paused only on a change.
+    internal func report(_ reason: String, error: Bool = false) {
+        let playing: Bool
+        switch reason {
+        case "playing":
+            if reportedPlaying { return }
+            playing = true
+        case "paused", "ended":
+            if !reportedPlaying { return }
+            playing = false
+        case "closed":
+            playing = false
+        default:
+            playing = reportedPlaying
+        }
+        reportedPlaying = playing
+        AppPlayerReport.state(reason, sessionId: sessionId, playing: playing, positionSec: getCurrentTime() ?? 0,
+                              rate: Double(rateManager.rate), error: error)
     }
 
     public func startFadeOut() {
@@ -420,6 +433,10 @@ class AudioPlayer: NSObject {
         AbsLogger.info(message:"SEEK: Seek to \(to) from \(from)")
 
         guard let playbackSession = self.getPlaybackSession() else { return }
+        // The position to resume from (memory only; the core's saver hears the `seeked` event)
+        let total = playbackSession.totalDuration
+        playbackSession.currentTime = total > 0 ? max(0, min(to, total)) : max(0, to)
+        let reportsSeek = from != "queueItemStatusObserver" // the start position of a new session is not a seek
 
         let indexOfSeek = getItemIndexForTime(time: to)
         AbsLogger.info(message:"SEEK: Seek to index \(indexOfSeek) | Current index \(self.currentTrackIndex)")
@@ -427,9 +444,6 @@ class AudioPlayer: NSObject {
         if self.audioPlayer.currentItem == nil {
           self.currentTrackIndex = indexOfSeek
           
-          try? playbackSession.update {
-              playbackSession.currentTime = to
-          }
           
           let playerItems = self.allPlayerItems[indexOfSeek..<self.allPlayerItems.count]
           
@@ -456,10 +470,6 @@ class AudioPlayer: NSObject {
             self.audioPlayer.seek(to: CMTime(seconds: 0, preferredTimescale: 1000))
 
             self.currentTrackIndex = indexOfSeek
-            
-            try? playbackSession.update {
-                playbackSession.currentTime = to
-            }
             
             let playerItems = self.allPlayerItems[indexOfSeek..<self.allPlayerItems.count]
             
@@ -500,6 +510,7 @@ class AudioPlayer: NSObject {
                     }
                     guard let self = self else { return }
                     
+                    if reportsSeek { self.report("seeked") }
                     self.updateNowPlaying()
                 }
             }
@@ -508,6 +519,7 @@ class AudioPlayer: NSObject {
     
     public func setPlaybackRate(_ rate: Float) {
         self.rateManager.setPlaybackRate(rate)
+        self.report("rate")
     }
     
     public func setChapterTrack() {
@@ -623,11 +635,15 @@ class AudioPlayer: NSObject {
         }
         
         switch type {
+            case .began:
+                // The system stopped the audio (a call, another app): a pause as far as the core is concerned
+                if let currentTime = self.getCurrentTime(), let session = self.getPlaybackSession() { session.currentTime = currentTime }
+                self.report("paused")
             case .ended:
                 guard let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
                 if options.contains(.shouldResume) {
-                    self.play(allowSeekBack: true)
+                    self.play()
                 }
             default: ()
         }
@@ -682,7 +698,7 @@ class AudioPlayer: NSObject {
             if strongSelf.isPlaying() {
                 strongSelf.pause()
             } else {
-                strongSelf.play(allowSeekBack: true)
+                strongSelf.play()
             }
             return .success
         }
@@ -694,7 +710,7 @@ class AudioPlayer: NSObject {
             if strongSelf.isPlaying() {
                 strongSelf.pause()
             } else {
-                strongSelf.play(allowSeekBack: true)
+                strongSelf.play()
             }
             return .success
         }
@@ -706,7 +722,7 @@ class AudioPlayer: NSObject {
             if strongSelf.isPlaying() {
                 strongSelf.pause()
             } else {
-                strongSelf.play(allowSeekBack: true)
+                strongSelf.play()
             }
             return .success
         }
@@ -818,6 +834,12 @@ class AudioPlayer: NSObject {
                    }
                    AbsLogger.info(message:"Player ended or next item is nil, marking ended")
                    self.markAudioSessionAs(active: false)
+                   // The end of the last track while playing (not a close, which pauses first): the position is the end
+                   // (AVPlayer has no item to read it from)
+                   if self.reportedPlaying {
+                       if let session = self.getPlaybackSession() { session.currentTime = session.totalDuration }
+                       self.report("ended")
+                   }
                 }
             }
         } else {

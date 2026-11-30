@@ -6,12 +6,11 @@
 //
 
 import Foundation
-import RealmSwift
 
 class AudioFile: EmbeddedObject, Codable {
-    @Persisted var index: Int?
-    @Persisted var ino: String = ""
-    @Persisted var metadata: FileMetadata?
+    var index: Int?
+    var ino: String = ""
+    var metadata: FileMetadata?
     
     private enum CodingKeys : String, CodingKey {
         case index, ino, metadata

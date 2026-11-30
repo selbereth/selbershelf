@@ -6,22 +6,21 @@
 //
 
 import Foundation
-import RealmSwift
 
 class MediaProgress: EmbeddedObject, Codable {
-    @Persisted var id: String = ""
-    @Persisted var userId: String = ""
-    @Persisted var libraryItemId: String = ""
-    @Persisted var episodeId: String?
-    @Persisted var duration: Double = 0
-    @Persisted var progress: Double = 0
-    @Persisted var currentTime: Double = 0
-    @Persisted var isFinished: Bool = false
-    @Persisted var ebookLocation: String?
-    @Persisted var ebookProgress: Double?
-    @Persisted var lastUpdate: Double = 0
-    @Persisted var startedAt: Double = 0
-    @Persisted var finishedAt: Double?
+    var id: String = ""
+    var userId: String = ""
+    var libraryItemId: String = ""
+    var episodeId: String?
+    var duration: Double = 0
+    var progress: Double = 0
+    var currentTime: Double = 0
+    var isFinished: Bool = false
+    var ebookLocation: String?
+    var ebookProgress: Double?
+    var lastUpdate: Double = 0
+    var startedAt: Double = 0
+    var finishedAt: Double?
     
     private enum CodingKeys : String, CodingKey {
         case id, userId, libraryItemId, episodeId, duration, progress, currentTime, isFinished, ebookLocation, ebookProgress, lastUpdate, startedAt, finishedAt

@@ -6,14 +6,13 @@
 //
 
 import Foundation
-import RealmSwift
 
 class FileMetadata: EmbeddedObject, Codable {
-    @Persisted var filename: String = ""
-    @Persisted var ext: String = ""
-    @Persisted var path: String = ""
-    @Persisted var relPath: String = ""
-    @Persisted var size:Double = 0
+    var filename: String = ""
+    var ext: String = ""
+    var path: String = ""
+    var relPath: String = ""
+    var size:Double = 0
     
     private enum CodingKeys : String, CodingKey {
         case filename, ext, path, relPath, size

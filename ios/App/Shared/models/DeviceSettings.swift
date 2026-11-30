@@ -6,20 +6,19 @@
 //
 
 import Foundation
-import RealmSwift
 
 class DeviceSettings: Object {
-    @Persisted var disableAutoRewind: Bool = false
-    @Persisted var enableAltView: Bool = true
-    @Persisted var allowSeekingOnMediaControls: Bool = false
-    @Persisted var jumpBackwardsTime: Int = 10
-    @Persisted var jumpForwardTime: Int = 10
-    @Persisted var lockOrientation: String = "NONE"
-    @Persisted var hapticFeedback: String = "LIGHT"
-    @Persisted var languageCode: String = "en-us"
-    @Persisted var downloadUsingCellular: String = "ALWAYS"
-    @Persisted var streamingUsingCellular: String = "ALWAYS"
-    @Persisted var disableSleepTimerFadeOut: Bool = false
+    var disableAutoRewind: Bool = false
+    var enableAltView: Bool = true
+    var allowSeekingOnMediaControls: Bool = false
+    var jumpBackwardsTime: Int = 10
+    var jumpForwardTime: Int = 10
+    var lockOrientation: String = "NONE"
+    var hapticFeedback: String = "LIGHT"
+    var languageCode: String = "en-us"
+    var downloadUsingCellular: String = "ALWAYS"
+    var streamingUsingCellular: String = "ALWAYS"
+    var disableSleepTimerFadeOut: Bool = false
 }
 
 func getDefaultDeviceSettings() -> DeviceSettings {

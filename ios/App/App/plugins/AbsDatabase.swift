@@ -7,7 +7,6 @@
 
 import Foundation
 import Capacitor
-import RealmSwift
 import SwiftUI
 
 extension String {
@@ -44,7 +43,6 @@ public class AbsDatabase: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getAllLocalMediaProgress", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeLocalMediaProgress", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "syncServerMediaProgressWithLocalMediaProgress", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "syncLocalSessionsWithServer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateLocalMediaProgressFinished", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateDeviceSettings", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateLocalEbookProgress", returnType: CAPPluginReturnPromise)
@@ -206,20 +204,6 @@ public class AbsDatabase: CAPPlugin, CAPBridgedPlugin {
         }
         try? Database.shared.removeLocalMediaProgress(localMediaProgressId: localMediaProgressId)
         call.resolve()
-    }
-
-    @objc func syncLocalSessionsWithServer(_ call: CAPPluginCall) {
-        let isFirstSync = call.getBool("isFirstSync", false)
-        AbsLogger.info(message: "Starting syncLocalSessionsWithServer isFirstSync=\(isFirstSync)")
-        guard Store.serverConfig != nil else {
-            call.reject("syncLocalSessionsWithServer not connected to server")
-            return call.resolve()
-        }
-
-        Task {
-            await ApiClient.syncLocalSessionsWithServer(isFirstSync: isFirstSync)
-            call.resolve()
-        }
     }
 
     @objc func syncServerMediaProgressWithLocalMediaProgress(_ call: CAPPluginCall) {

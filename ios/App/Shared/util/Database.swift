@@ -6,315 +6,64 @@
 //
 
 import Foundation
-import RealmSwift
 
+/// The app's one database is the JS core's store (one database for iOS and Android, decided 2026-11-26). This class keeps the method
+/// names the native code has always called and hands each one to StoreDatabase, which reads and writes the same rows as the core.
 class Database {
     public static var shared = {
         return Database()
     }()
 
-    private init() {
-      do {
-        try cleanExpiredLogs()
-      } catch {
-          debugPrint(error)
-      }
-    }
+    private let store = StoreDatabase.shared
 
-    public func setServerConnectionConfig(config: ServerConnectionConfig) {
-        let config = config
-        let realm = try! Realm()
-        let existing: ServerConnectionConfig? = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: config.id)
+    private init() {}
 
-        if let existing = existing {
-            do {
-                try existing.update {
-                    existing.name = config.name
-                    existing.address = config.address
-                    existing.version = config.version
-                    existing.userId = config.userId
-                    existing.username = config.username
-                    existing.token = config.token
-                }
-            } catch {
-                AbsLogger.error("setServerConn", message: "failed to update server config")
-                debugPrint(error)
-            }
+    // MARK: server connections
 
-            setLastActiveConfigIndex(index: existing.index)
-        } else {
-            if config.index == 0 {
-                let lastConfig: ServerConnectionConfig? = realm.objects(ServerConnectionConfig.self).last
+    public func setServerConnectionConfig(config: ServerConnectionConfig) { store.setServerConnectionConfig(config: config) }
+    public func updateServerConnectionConfigToken(newToken: String) { store.updateCurrentToken(newToken) }
+    public func deleteServerConnectionConfig(id: String) { store.deleteServerConnectionConfig(id: id) }
+    public func getServerConnectionConfigs() -> [ServerConnectionConfig] { store.getServerConnectionConfigs() }
+    public func setLastActiveConfigIndexToNil() { store.setLastActiveConfigIndexToNil() }
+    public func getLastActiveConfigIndex() -> Int? { store.getLastActiveConfigIndex() }
 
-                if lastConfig != nil {
-                    config.index = lastConfig!.index + 1
-                } else {
-                    config.index = 1
-                }
-            }
+    // MARK: settings
 
-            do {
-                try realm.write {
-                    realm.add(config)
-                }
-            } catch(let exception) {
-                AbsLogger.error(message: "failed to save server config")
-                debugPrint(exception)
-            }
+    public func setDeviceSettings(deviceSettings: DeviceSettings) { store.setDeviceSettings(deviceSettings: deviceSettings) }
+    public func getDeviceSettings() -> DeviceSettings { store.getDeviceSettings() }
 
-            setLastActiveConfigIndex(index: config.index)
-        }
-    }
+    // MARK: local library items and files
 
-    public func updateServerConnectionConfigToken(newToken: String) {
-        do {
-            let realm = try Realm()
-            if let config = realm.objects(ServerConnectionConfig.self).first(where: { $0.index == getLastActiveConfigIndex() }) {
-                try realm.write {
-                    config.token = newToken
-                }
-            }
-        } catch {
-            debugPrint("Failed to update server connection config token: \(error)")
-        }
-    }
+    public func getLocalLibraryItems(mediaType: MediaType? = nil) -> [LocalLibraryItem] { store.getLocalLibraryItems() }
+    public func getLocalLibraryItem(byServerLibraryItemId: String) -> LocalLibraryItem? { store.getLocalLibraryItem(byServerLibraryItemId: byServerLibraryItemId) }
+    public func getLocalLibraryItem(localLibraryItemId: String) -> LocalLibraryItem? { store.getLocalLibraryItem(localLibraryItemId: localLibraryItemId) }
+    public func saveLocalLibraryItem(localLibraryItem: LocalLibraryItem) throws { try store.saveLocalLibraryItem(localLibraryItem: localLibraryItem) }
+    public func getLocalFile(localFileId: String) -> LocalFile? { store.getLocalFile(localFileId: localFileId) }
 
-    public func deleteServerConnectionConfig(id: String) {
-        let realm = try! Realm()
-        let config = realm.object(ofType: ServerConnectionConfig.self, forPrimaryKey: id)
+    // MARK: download queue
 
-        do {
-            try realm.write {
-                if config != nil {
-                    realm.delete(config!)
-                }
-            }
-        } catch(let exception) {
-            AbsLogger.error(message: "failed to delete server config")
-            debugPrint(exception)
-        }
-    }
-
-    public func getServerConnectionConfigs() -> [ServerConnectionConfig] {
-        let realm = try! Realm()
-        return Array(realm.objects(ServerConnectionConfig.self))
-    }
-
-    public func setLastActiveConfigIndexToNil() {
-        setLastActiveConfigIndex(index: nil)
-    }
-
-    private func setLastActiveConfigIndex(index: Int?) {
-        let realm = try! Realm()
-        do {
-            try realm.write {
-                let existing = realm.objects(ServerConnectionConfigActiveIndex.self).last
-
-                if ( existing?.index != index ) {
-                    if let existing = existing {
-                        realm.delete(existing)
-                    }
-
-                    let activeConfig = ServerConnectionConfigActiveIndex()
-                    activeConfig.index = index
-                    realm.add(activeConfig)
-                }
-            }
-        } catch(let exception) {
-            AbsLogger.error(message: "failed to save server config active index")
-            debugPrint(exception)
-        }
-    }
-
-    public func getLastActiveConfigIndex() -> Int? {
-        let realm = try! Realm()
-        return realm.objects(ServerConnectionConfigActiveIndex.self).first?.index ?? nil
-    }
-
-    public func setDeviceSettings(deviceSettings: DeviceSettings) {
-        let realm = try! Realm()
-        let existing = realm.objects(DeviceSettings.self)
-
-        do {
-            try realm.write {
-                realm.delete(existing)
-                realm.add(deviceSettings)
-            }
-        } catch {
-            AbsLogger.error(message: "failed to save device settings")
-        }
-    }
-
-    public func getLocalLibraryItems(mediaType: MediaType? = nil) -> [LocalLibraryItem] {
-        do {
-            let realm = try Realm()
-            return Array(realm.objects(LocalLibraryItem.self))
-        } catch {
-            debugPrint(error)
-            return []
-        }
-    }
-
-    public func getLocalLibraryItem(byServerLibraryItemId: String) -> LocalLibraryItem? {
-        do {
-            let realm = try Realm()
-            return realm.objects(LocalLibraryItem.self).first(where: { $0.libraryItemId == byServerLibraryItemId })
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
-
-    public func getLocalLibraryItem(localLibraryItemId: String) -> LocalLibraryItem? {
-        do {
-            let realm = try Realm()
-            return realm.object(ofType: LocalLibraryItem.self, forPrimaryKey: localLibraryItemId)
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
-
-    public func saveLocalLibraryItem(localLibraryItem: LocalLibraryItem) throws {
-        let realm = try Realm()
-        try realm.write { realm.add(localLibraryItem, update: .modified) }
-    }
-
-    public func getLocalFile(localFileId: String) -> LocalFile? {
-        do {
-            let realm = try Realm()
-            return realm.object(ofType: LocalFile.self, forPrimaryKey: localFileId)
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
-
-    public func getDownloadItem(downloadItemId: String) -> DownloadItem? {
-        do {
-            let realm = try Realm()
-            return realm.object(ofType: DownloadItem.self, forPrimaryKey: downloadItemId)
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
-
-    public func getDownloadItem(libraryItemId: String) -> DownloadItem? {
-        do {
-            let realm = try Realm()
-            return realm.objects(DownloadItem.self).filter("libraryItemId == %@", libraryItemId).first
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
-
+    public func getDownloadItem(downloadItemId: String) -> DownloadItem? { store.getDownloadItem(id: downloadItemId) }
+    public func getDownloadItem(libraryItemId: String) -> DownloadItem? { store.getDownloadItems().first(where: { $0.libraryItemId == libraryItemId }) }
     public func getDownloadItem(downloadItemPartId: String) -> DownloadItem? {
-        do {
-            let realm = try Realm()
-            return realm.objects(DownloadItem.self).filter("SUBQUERY(downloadItemParts, $part, $part.id == %@) .@count > 0", downloadItemPartId).first
-        } catch {
-            debugPrint(error)
-            return nil
-        }
+        store.getDownloadItems().first(where: { $0.downloadItemParts.contains(where: { $0.id == downloadItemPartId }) })
     }
+    public func saveDownloadItem(_ downloadItem: DownloadItem) throws { try store.saveDownloadItem(downloadItem) }
 
-    public func saveDownloadItem(_ downloadItem: DownloadItem) throws {
-        let realm = try Realm()
-        return try realm.write { realm.add(downloadItem, update: .modified) }
-    }
+    // MARK: local media progress
 
-    public func getDeviceSettings() -> DeviceSettings {
-        let realm = try! Realm()
-        return realm.objects(DeviceSettings.self).first ?? getDefaultDeviceSettings()
-    }
-
-    public func getAllLocalMediaProgress() -> [LocalMediaProgress] {
-        do {
-            let realm = try Realm()
-            return Array(realm.objects(LocalMediaProgress.self))
-        } catch {
-            debugPrint(error)
-            return []
-        }
-    }
-
+    public func getAllLocalMediaProgress() -> [LocalMediaProgress] { store.getAllLocalMediaProgress() }
     // For books this will just be the localLibraryItemId for podcast episodes this will be "{localLibraryItemId}-{episodeId}"
-    public func getLocalMediaProgress(localMediaProgressId: String) -> LocalMediaProgress? {
-        do {
-            let realm = try Realm()
-            return realm.object(ofType: LocalMediaProgress.self, forPrimaryKey: localMediaProgressId)
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
+    public func getLocalMediaProgress(localMediaProgressId: String) -> LocalMediaProgress? { store.getLocalMediaProgress(localMediaProgressId: localMediaProgressId) }
+    public func removeLocalMediaProgress(localMediaProgressId: String) throws { try store.removeLocalMediaProgress(localMediaProgressId: localMediaProgressId) }
 
-    public func removeLocalMediaProgress(localMediaProgressId: String) throws {
-        let realm = try Realm()
-        try realm.write {
-            let progress = realm.object(ofType: LocalMediaProgress.self, forPrimaryKey: localMediaProgressId)
-            realm.delete(progress!)
-        }
-    }
+    // MARK: playback sessions
 
-    public func getAllPlaybackSessions() -> [PlaybackSession] {
-        do {
-            let realm = try Realm()
-            return Array(realm.objects(PlaybackSession.self))
-        } catch {
-            debugPrint(error)
-            return []
-        }
-    }
+    public func getAllPlaybackSessions() -> [PlaybackSession] { store.getAllPlaybackSessions() }
+    public func getPlaybackSession(id: String) -> PlaybackSession? { store.getPlaybackSession(id: id) }
 
-    public func getPlaybackSession(id: String) -> PlaybackSession? {
-        do {
-            let realm = try Realm()
-            realm.refresh() // Refresh, because working with stale sessions leads to wrong times
-            return realm.object(ofType: PlaybackSession.self, forPrimaryKey: id)
-        } catch {
-            debugPrint(error)
-            return nil
-        }
-    }
+    // MARK: logs (the core's `log` collection; the core removes entries older than 48 hours when the UI opens)
 
-    public func saveLog(_ log: LogEntry) throws {
-        let realm = try Realm()
-        return try realm.write { realm.add(log) }
-    }
-
-    public func getAllLogs() -> [LogEntry] {
-        do {
-            let realm = try Realm()
-            return realm.objects(LogEntry.self).toArray()
-        } catch {
-            debugPrint(error)
-            return []
-        }
-    }
-
-    public func clearLogs() throws {
-        do {
-            let realm = try! Realm()
-            try realm.write {
-                realm.objects(LogEntry.self).forEach { log in
-                    realm.delete(log)
-                }
-            }
-        } catch {
-            AbsLogger.error(message: "\(error)", error: error)
-            throw error
-        }
-    }
-
-    private func cleanExpiredLogs() throws {
-        let realm = try Realm()
-        let numberOfHoursToKeep = 48
-        let keepLogCutoffMs = Int(Date().addingTimeInterval(TimeInterval(-1 * numberOfHoursToKeep * 3600)).timeIntervalSince1970 * 1000)
-        try realm.write {
-            realm.delete(realm.objects(LogEntry.self).filter("timestamp < %@", keepLogCutoffMs))
-        }
-    }
+    public func saveLog(_ log: LogEntry) throws { store.saveLog(log) }
+    public func getAllLogs() -> [LogEntry] { store.getAllLogs() }
+    public func clearLogs() throws { try store.clearLogs() }
 }

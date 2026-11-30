@@ -6,21 +6,20 @@
 //
 
 import Foundation
-import RealmSwift
 
 class MediaType: EmbeddedObject, Codable {
-    @Persisted var libraryItemId: String?
-    @Persisted var metadata: Metadata?
-    @Persisted var coverPath: String?
-    @Persisted var tags = List<String>()
-    @Persisted var audioFiles = List<AudioFile>()
-    @Persisted var ebookFile: EBookFile?
-    @Persisted var chapters = List<Chapter>()
-    @Persisted var tracks = List<AudioTrack>()
-    @Persisted var size: Int?
-    @Persisted var duration: Double?
-    @Persisted var episodes = List<PodcastEpisode>()
-    @Persisted var autoDownloadEpisodes: Bool?
+    var libraryItemId: String?
+    var metadata: Metadata?
+    var coverPath: String?
+    var tags = List<String>()
+    var audioFiles = List<AudioFile>()
+    var ebookFile: EBookFile?
+    var chapters = List<Chapter>()
+    var tracks = List<AudioTrack>()
+    var size: Int?
+    var duration: Double?
+    var episodes = List<PodcastEpisode>()
+    var autoDownloadEpisodes: Bool?
     
     private enum CodingKeys : String, CodingKey {
         case libraryItemId, metadata, coverPath, tags, audioFiles, ebookFile, chapters, tracks, size, duration, episodes, autoDownloadEpisodes

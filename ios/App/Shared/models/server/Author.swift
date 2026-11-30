@@ -6,12 +6,11 @@
 //
 
 import Foundation
-import RealmSwift
 
 class Author: EmbeddedObject, Codable {
-    @Persisted var id: String = ""
-    @Persisted var name: String = "Unknown"
-    @Persisted var coverPath: String?
+    var id: String = ""
+    var name: String = "Unknown"
+    var coverPath: String?
     
     private enum CodingKeys : String, CodingKey {
         case id, name, coverPath
