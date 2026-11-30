@@ -403,6 +403,18 @@ const tests = {
     assert.strictEqual((t.store.playbackSession || {}).ps1, undefined)
   },
 
+  async 'connectivity is transport only, as today\'s save path (DeviceManager.checkConnectivity): a connection that is not validated still sends; validated with no connection does not (answer 2026-11-06)'() {
+    const t = setup({ net: { connected: true, metered: false, wifi: false, validated: false } })
+    t.opened(book()); await playing(t)
+    t.native.positionSec = 15; t.tickAt(T0 + 15000); await t.idle()
+    assert.deepStrictEqual(t.sent.session, [{ sessionId: 'ps1', syncData: { timeListened: 15, duration: 100, currentTime: 15 } }])
+
+    const off = setup({ net: { connected: false, metered: false, wifi: true, validated: true } })
+    off.opened(book()); await playing(off)
+    off.native.positionSec = 15; off.tickAt(T0 + 15000); await off.idle()
+    assert.deepStrictEqual(off.sent.session, [], 'no transport: nothing is sent, whatever validated says')
+  },
+
   async 'legacy option reproduces the Kotlin over-count: timeListening 150 for 60 s of metered listening, where the server gets 60 (:238-239, :298-321)'() {
     const legacy = setup({ net: METERED, legacy: true })
     legacy.opened(book()); await playing(legacy)
