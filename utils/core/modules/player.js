@@ -129,7 +129,13 @@ export function playerModule(bridge, { db, tick, server = null, now = () => Date
     }
   }
 
-  async function mediaKey({ keyCode, action }) {
+  async function mediaKey({ keyCode, action, readAloud }) {
+    // MediaSessionCallback.kt:178-182 (master 96f28d39): while read aloud (TTS) owns playback it gets every key-down; the audiobook gets nothing
+    const tts = readAloudKeyPlan({ keyCode, action, readAloud })
+    if (tts) {
+      if (tts.send) await native('tts', 'mediaKey', { keyCode })
+      return { handled: tts.handled }
+    }
     const p = (await native('player', 'getPosition')) || {}
     const plan = mediaKeyPlan({ keyCode, action, isPlaying: p.playing === true, clicks })
     for (const step of plan.steps) await perform(step)
@@ -225,6 +231,16 @@ export function mediaKeyPlan({ keyCode, action, isPlaying, clicks }) {
     return { steps: [], click: false, handled: false } // :261-263 else -> return false
   }
   return { steps: [], click: false, handled: true } // neither down nor up: Kotlin returns true at the end (:299)
+}
+
+/**
+ * MediaSessionCallback.kt:178-182 (master 96f28d39): while the read-aloud service is alive (native sends the fact `readAloud`), a key-down goes to
+ * it (TtsService.handleMediaKey) and every key event is handled; the audiobook rules and the click window are not used.
+ * Returns null when read aloud does not own playback.
+ */
+export function readAloudKeyPlan({ keyCode, action, readAloud }) {
+  if (readAloud !== true) return null
+  return { send: action === ACTION_DOWN && typeof keyCode === 'number', handled: true }
 }
 
 /** MediaSessionCallback.kt:286-293: what the click window does when it ends with n presses */
