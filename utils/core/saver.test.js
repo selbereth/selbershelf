@@ -82,6 +82,8 @@ function setup({ net = { connected: true, metered: false }, store = {}, native =
     state: (d, at = clock.t) => fire('player', 'state', d, at),
     opened: (session) => fire('session', 'opened', { session }, clock.t),
     net: (n) => { netNow = n; fire('system', 'network', n, clock.t) },
+    // native's network changes with no network event (a wrong first read that no later change corrects)
+    netQuietly: (n) => { netNow = n },
     // The 15 s tick fires at `at` (the time native fired it); the core asked for `lastAt`
     tickAt: (at) => { clock.t = at; fire('timer', 'tick', { id: 'progress', atMs: lastAt }, at) },
     schedules: () => calls.filter((c) => c.connector === 'timer' && c.method === 'schedule').map((c) => c.args),
@@ -472,6 +474,23 @@ const tests = {
     await t.idle()
     assert.deepStrictEqual(t.saver.snapshot(), { sessionId: 'ps1', running: false, unsentSec: 0, failedSyncs: 0 })
     assert.strictEqual(t.schedules().length, 0)
+  },
+
+  async 'connected is read again at each sync, as Kotlin reads checkConnectivity per sync (:249); metered stays the event value'() {
+    const t = setup({ net: { connected: false, metered: false } })
+    t.opened(book())
+    await playing(t)
+    t.native.positionSec = 15
+    t.netQuietly({ connected: true, metered: true }) // no event: only a new read sees it
+    t.tickAt(T0 + 15000)
+    await t.idle()
+    assert.deepStrictEqual(t.sent.session, [{ sessionId: 'ps1', syncData: { timeListened: 15, duration: 100, currentTime: 15 } }], 'sent although the first read said offline (unmetered from the event)')
+    t.netQuietly({ connected: false, metered: false })
+    t.native.positionSec = 30
+    t.tickAt(T0 + 30000)
+    await t.idle()
+    assert.strictEqual(t.sent.session.length, 1, 'gone offline with no event: not sent')
+    assert.deepStrictEqual(t.lastSave().r, { serverSyncAttempted: false, serverSyncSuccess: null, serverSyncMessage: null })
   },
 
   async 'switch on: with no live session native answers, nothing is taken'() {

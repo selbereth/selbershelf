@@ -1,7 +1,7 @@
 import assert from 'assert'
 import { execSync } from 'child_process'
 import { tickModule } from './modules/tick'
-import { pauseSeekBackMs, pauseSeekAmountMs, playerModule, nextSpeed, mediaKeyPlan, clickWindowPlan, KEY, ACTION_DOWN, ACTION_UP, nextChapterTarget, chapterBackTarget, trackAt, seekPlan, restartPosition, playbackErrorPlan, playFromIdPlan, browseTree } from './modules/player'
+import { pauseSeekBackMs, pauseSeekAmountMs, playerModule, nextSpeed, mediaKeyPlan, readAloudKeyPlan, clickWindowPlan, KEY, ACTION_DOWN, ACTION_UP, nextChapterTarget, chapterBackTarget, trackAt, seekPlan, restartPosition, playbackErrorPlan, playFromIdPlan, browseTree } from './modules/player'
 
 // Every test quotes the Kotlin line it ports. `quote` reads that line from the Kotlin source at master 96f28d39 and checks the
 // needle is on it, so a quoted line that drifts from the source fails the test.
@@ -178,14 +178,36 @@ function world2({ coreOn = true, playing = true, positionSec = 50 } = {}) {
     clock.t = target
     await flush()
   }
-  const key = async (keyCode, action) => {
-    for (const h of [...(handlers.get('player/mediaKey') || [])]) h({ keyCode, action })
+  const key = async (keyCode, action, readAloud) => {
+    for (const h of [...(handlers.get('player/mediaKey') || [])]) h(readAloud === undefined ? { keyCode, action } : { keyCode, action, readAloud })
     await flush()
   }
   return { calls, advance, key, mod, flush, player, named: (m) => calls.filter((c) => c.method === m), timers, named2: () => calls.map((c) => c.connector + '.' + c.method) }
 }
 
 Object.assign(tests, {
+  async 'read aloud owns the keys: a key-down goes to tts.mediaKey, the audiobook is not touched and no press is counted (MediaSessionCallback.kt:178-182)'() {
+    quoteMsc(179, 'if (tts != null) {')
+    quoteMsc(180, 'if (keyEvent?.action == KeyEvent.ACTION_DOWN) tts.handleMediaKey(keyEvent.keyCode)')
+    const w = world2({ playing: false })
+    await w.key(KEY.PLAY_PAUSE, ACTION_DOWN, true)
+    await w.key(KEY.PLAY_PAUSE, ACTION_UP, true)
+    await w.key(KEY.NEXT, ACTION_DOWN, true)
+    await w.advance(1500)
+    assert.deepStrictEqual(w.named('mediaKey').map((c) => [c.connector, c.args]), [['tts', { keyCode: KEY.PLAY_PAUSE }], ['tts', { keyCode: KEY.NEXT }]])
+    assert.deepStrictEqual(w.calls.filter((c) => c.connector === 'player').map((c) => c.method), [], 'no audiobook call, not even getPosition')
+    assert.strictEqual(w.mod.clicks(), 0)
+    assert.deepStrictEqual(await w.mod.handleMediaKey({ keyCode: 999, action: ACTION_UP, readAloud: true }), { handled: true }, 'Kotlin answers true for every key while read aloud runs')
+    assert.deepStrictEqual(readAloudKeyPlan({ keyCode: KEY.PLAY, action: ACTION_DOWN, readAloud: false }), null)
+  },
+
+  async 'with no read aloud the audiobook rules run as before (readAloud false)'() {
+    const w = world2({ playing: true })
+    await w.key(KEY.PLAY_PAUSE, ACTION_DOWN, false)
+    assert.deepStrictEqual(w.named('pauseService').length, 1)
+    assert.strictEqual(w.calls.filter((c) => c.connector === 'tts').length, 0)
+  },
+
   'speed cycle: the preset ladder, and the gap values go back to 1 (onChangeSpeed)'() {
     quoteMsc(113, 'val newSpeed = when (mediaManager.getSavedPlaybackRate())')
     quoteMsc(114, 'in 0.5f..0.7f -> 1.0f')

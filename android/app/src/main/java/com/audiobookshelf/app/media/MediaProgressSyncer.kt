@@ -224,7 +224,13 @@ class MediaProgressSyncer(
   }
 
   fun sync(shouldSyncServer: Boolean, currentTime: Double, cb: (SyncResult?) -> Unit) {
-    if (com.audiobookshelf.app.core.CoreSwitch.coreSaver) return cb(null) // the core's saver saves and sends while the switch is on
+    if (com.audiobookshelf.app.core.CoreSwitch.coreSaver) {
+      // The core's saver saves and sends while the switch is on. Only the player's position is copied into this working copy (no
+      // save, no send, no count): switchToPlayer (Cast) and the resume event re-prepare from it, and without the copy they would
+      // start from where play began
+      currentPlaybackSession?.currentTime = currentTime
+      return cb(null)
+    }
     if (lastSyncTime <= 0) {
       Log.e(tag, "Last sync time is not set $lastSyncTime")
       return cb(null)

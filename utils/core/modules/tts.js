@@ -14,6 +14,7 @@
  *
  * Native connectors used:
  *   tts.pause {reason}                 pause the read-aloud (reason 'sleep', as Kotlin)
+ *   tts.armChapterSleep {untilSpine}   native pauses before the first sentence of that spine (null: disarm)
  *   tick (through tick.js)              one-shot expiry, id 'ttsSleep'
  *   system.flags                        the switch
  * Events in: tts/sentenceDone {nextSpine}  the sentence that just finished; nextSpine is the spine of the next one (null: none)
@@ -22,8 +23,11 @@
  *
  * Differences from the Kotlin, kept on purpose, and listed in the vault questions note:
  *  - the expiry runs on the core's tick, not postDelayed on the main thread; the time is the core's clock.
- *  - the end-of-chapter pause is decided in the core after the native sentenceDone event arrives, so the next sentence may
- *    already have started (Kotlin pauses inside onDone, before it is spoken). Measured on the emulator, see the notes.
+ *  - the end-of-chapter pause: the core keeps the chapter sleep (which spine, set, cleared, told to the UI), and arms native with
+ *    `tts.armChapterSleep {untilSpine}`, because only native can stop between two sentences: TtsController.onDone pauses before
+ *    the first sentence of that spine is spoken, as Kotlin always did (TtsController.kt:260-268). An earlier version paused from the
+ *    core after the sentenceDone event, so the next chapter's first words could be heard (vault question 2026-11-07, decided
+ *    2026-11-26 to keep the Kotlin behaviour). The early return of that pause (needMore and ended skipped) is Kotlin's, so kept.
  *  - a native call that fails is logged and skipped.
  */
 
@@ -73,7 +77,8 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
   async function clear() {
     await tick.stop(TICK_ID)
     S.endMs = 0
-    S.untilSpine = null // TtsService.kt:235 controller.sleepUntilSpine = null
+    if (S.untilSpine !== null) await native('tts', 'armChapterSleep', { untilSpine: null }) // TtsService.kt:235 controller.sleepUntilSpine = null
+    S.untilSpine = null
   }
 
   /** TtsService.kt:214-218 setSleepTimer(ms). A chapter sleep is cleared first (cancelSleepTimer(notify = false) at :215). */
@@ -98,6 +103,7 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
     let until = untilSpine === null || untilSpine === undefined ? (currentSpine == null ? null : currentSpine + 1) : untilSpine
     if (until !== null) until = Math.min(until, INT_MAX) // TtsService.kt:225 coerceAtMost(Int.MAX_VALUE)
     S.untilSpine = until
+    if (until !== null) await native('tts', 'armChapterSleep', { untilSpine: until }) // :224 controller.sleepUntilSpine = ...
     emitState(0, until !== null, true) // :225-226 onSleepTimer(0, untilSpine != null, true)
     return true
   }
@@ -116,13 +122,15 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
     return true
   }
 
-  /** TtsController.kt:260-268 in onDone: the next sentence is in a later section than the sleep chapter: pause */
+  /**
+   * TtsController.kt:260-268 in onDone: the next sentence is in a later section than the sleep chapter. Native already paused
+   * there (armed by armChapterSleep, before the sentence was spoken) and cleared its copy; the core clears its own and tells the UI.
+   */
   async function onSentenceDone(nextSpine) {
     const at = S.untilSpine
     if (at === null || nextSpine === null || nextSpine === undefined) return // :259 cursor < store.size
     if (nextSpine < at) return // :264 store[cursor].spine >= sleepAt
     S.untilSpine = null // :262
-    await pause() // :267 pause("sleep")
     emitState(0, false, false) // :268 onSleepTimer(0, false, false)
   }
 

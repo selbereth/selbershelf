@@ -38,6 +38,10 @@ function world({ coreTts = true, coreSleep = false, t0 = 1000000 } = {}) {
       emits.push({ event: args.event, data: args.data })
       return Promise.resolve({})
     }
+    if (connector === 'tts' && method === 'armChapterSleep') {
+      calls.push('arm:' + args.untilSpine)
+      return Promise.resolve({})
+    }
     if (connector === 'tts' && method === 'pause') {
       calls.push('pause:' + args.reason)
       return Promise.resolve({})
@@ -81,6 +85,7 @@ function world({ coreTts = true, coreSleep = false, t0 = 1000000 } = {}) {
 }
 
 const pauses = (w) => w.calls.filter((c) => c.startsWith('pause:'))
+const arms = (w) => w.calls.filter((c) => c.startsWith('arm:'))
 const last = (w) => w.emits[w.emits.length - 1]
 
 const tests = {
@@ -106,22 +111,39 @@ const tests = {
     assert.deepStrictEqual(last(w).data, { remainingMs: 0, running: false, atChapterEnd: false })
   },
 
-  'end of chapter: pauses at the first sentence of a later section (TtsController.kt:260-268)': async () => {
+  'end of chapter: native is armed and pauses before the later section is spoken; the core clears it once (TtsController.kt:260-268)': async () => {
     quote(CTRL, 260, 'val sleepAt = sleepUntilSpine')
     quote(CTRL, 261, 'store[cursor].spine >= sleepAt')
     const w = world()
     await w.serve('set', { target: 'tts', isChapterTime: true, untilSpine: 5 })
+    assert.deepStrictEqual(arms(w), ['arm:5'], 'native gets the spine: only it can stop between two sentences')
     assert.deepStrictEqual(last(w).data, { remainingMs: 0, running: true, atChapterEnd: true })
     w.sentenceDone(4)
     await w.flush()
-    assert.deepStrictEqual(pauses(w), [], 'the same section keeps reading')
+    assert.strictEqual(w.tts.state().untilSpine, 5, 'the same section keeps reading')
     w.sentenceDone(5)
     await w.flush()
-    assert.deepStrictEqual(pauses(w), ['pause:sleep'])
+    assert.deepStrictEqual(pauses(w), [], 'no late pause from the core: native paused inside onDone')
+    assert.strictEqual(w.tts.state().untilSpine, null)
     assert.deepStrictEqual(last(w).data, { remainingMs: 0, running: false, atChapterEnd: false })
+    const n = w.emits.length
     w.sentenceDone(6)
     await w.flush()
-    assert.deepStrictEqual(pauses(w), ['pause:sleep'], 'once only: the sleep is cleared')
+    assert.strictEqual(w.emits.length, n, 'once only: the sleep is cleared')
+    assert.deepStrictEqual(arms(w), ['arm:5'], 'native cleared its own copy when it paused: no disarm needed')
+  },
+
+  'a cancel or a fixed timer disarms the native chapter sleep (TtsService.kt:235)': async () => {
+    quote(SVC, 237, 'controller.sleepUntilSpine = null')
+    const w = world()
+    await w.serve('set', { target: 'tts', isChapterTime: true, untilSpine: 7 })
+    await w.serve('cancel', { target: 'tts' })
+    assert.deepStrictEqual(arms(w), ['arm:7', 'arm:null'])
+    await w.serve('set', { target: 'tts', isChapterTime: true, untilSpine: 8 })
+    await w.serve('set', { target: 'tts', ms: 60000, isChapterTime: false })
+    assert.deepStrictEqual(arms(w), ['arm:7', 'arm:null', 'arm:8', 'arm:null'])
+    await w.serve('cancel', { target: 'tts' })
+    assert.strictEqual(arms(w).length, 4, 'nothing armed: no extra call')
   },
 
   'end of chapter with no untilSpine: the section after the current sentence (TtsService.kt:224)': async () => {

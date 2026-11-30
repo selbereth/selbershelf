@@ -3,21 +3,52 @@ package com.audiobookshelf.app.core
 import android.content.Context
 
 /**
- * The switches that say which path does a job (Phases 4b-3, 5, 6, 7, 8). Off (the default): the Kotlin path does it, as before.
- * On: the core does it, and the Kotlin path is silent (no double writes or messages). They are read ONCE per app process, on the
+ * The switches that say which path does a job (Phases 4b-3, 5, 6, 7, 8, 9, 10). On: the core does it, and the Kotlin path is silent
+ * (no double writes or messages). Off: the Kotlin path does it, as before.
+ *
+ * Defaults (2026-11-26, android-core-default): every switch is ON except coreCast (see [DEFAULTS]). Each one stays an override:
+ * `--ez on false` from the debug receiver writes false and the Kotlin path comes back at the next start. Values written before
+ * this build (defaults version 0, the default-off era) were test settings from the debug receiver; they are dropped once, so
+ * every device starts from the new defaults, and the marker [DEFAULTS_VERSION_KEY] keeps any later choice.
+ * They are read ONCE per app process, on the
  * first load, so Kotlin and the core always agree; a change written by the debug receiver applies at the next start of the app
  * (force-stop, then start it). Set from a debug build: adb shell am broadcast ... --es action coreSaver --ez on true
  */
 object CoreSwitch {
   private const val PREFS = "core"
-  private const val KEY = "coreSaver"
-  private const val SLEEP_KEY = "coreSleep"
-  private const val UI_KEY = "coreUi"
-  private const val PEBBLE_KEY = "corePebble"
-  private const val DOWNLOAD_KEY = "coreDownload"
-  private const val PLAYER_KEY = "corePlayer"
-  private const val TTS_KEY = "coreTts"
-  private const val CAST_KEY = "coreCast"
+  const val KEY = "coreSaver"
+  const val SLEEP_KEY = "coreSleep"
+  const val UI_KEY = "coreUi"
+  const val PEBBLE_KEY = "corePebble"
+  const val DOWNLOAD_KEY = "coreDownload"
+  const val PLAYER_KEY = "corePlayer"
+  const val TTS_KEY = "coreTts"
+  const val CAST_KEY = "coreCast"
+  const val DEFAULTS_VERSION_KEY = "defaultsVersion"
+  const val DEFAULTS_VERSION = 1
+
+  /**
+   * The value of each switch when nothing was chosen. coreCast stays off: its player switch is answered asynchronously, but
+   * preparePlayer (PlayerNotificationService "Cannot cast local media item") needs the switch to be done before it goes on,
+   * and Cast cannot be tried on the emulator.
+   */
+  val DEFAULTS: Map<String, Boolean> = linkedMapOf(
+    KEY to true, SLEEP_KEY to true, UI_KEY to true, PEBBLE_KEY to true, DOWNLOAD_KEY to true, PLAYER_KEY to true, TTS_KEY to true,
+    CAST_KEY to false
+  )
+
+  /** The switch keys a stored preference file must lose before the defaults apply (values from an older defaults version) */
+  fun staleKeys(stored: Map<String, *>): Set<String> {
+    val version = (stored[DEFAULTS_VERSION_KEY] as? Int) ?: 0
+    if (version >= DEFAULTS_VERSION) return emptySet()
+    return DEFAULTS.keys.filter { stored.containsKey(it) }.toSet()
+  }
+
+  /** The switches from what is stored: a stale value is ignored, a missing one takes its default */
+  fun resolve(stored: Map<String, *>): Map<String, Boolean> {
+    val stale = staleKeys(stored)
+    return DEFAULTS.mapValues { (k, def) -> if (k in stale) def else (stored[k] as? Boolean) ?: def }
+  }
 
   @Volatile
   var coreSaver = false
@@ -66,14 +97,23 @@ object CoreSwitch {
     if (loaded) return
     loaded = true
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    coreSaver = prefs.getBoolean(KEY, false)
-    coreSleep = prefs.getBoolean(SLEEP_KEY, false)
-    coreUi = prefs.getBoolean(UI_KEY, false)
-    corePebble = prefs.getBoolean(PEBBLE_KEY, false)
-    coreDownload = prefs.getBoolean(DOWNLOAD_KEY, false)
-    corePlayer = prefs.getBoolean(PLAYER_KEY, false)
-    coreTts = prefs.getBoolean(TTS_KEY, false)
-    coreCast = prefs.getBoolean(CAST_KEY, false)
+    val stored = prefs.all
+    val v = resolve(stored)
+    val stale = staleKeys(stored)
+    if ((stored[DEFAULTS_VERSION_KEY] as? Int ?: 0) < DEFAULTS_VERSION) {
+      val edit = prefs.edit()
+      stale.forEach { edit.remove(it) }
+      edit.putInt(DEFAULTS_VERSION_KEY, DEFAULTS_VERSION).commit()
+    }
+    coreSaver = v.getValue(KEY)
+    coreSleep = v.getValue(SLEEP_KEY)
+    coreUi = v.getValue(UI_KEY)
+    corePebble = v.getValue(PEBBLE_KEY)
+    coreDownload = v.getValue(DOWNLOAD_KEY)
+    corePlayer = v.getValue(PLAYER_KEY)
+    coreTts = v.getValue(TTS_KEY)
+    coreCast = v.getValue(CAST_KEY)
+    android.util.Log.i("CoreSwitch", "switches (defaults v$DEFAULTS_VERSION, dropped ${stale.sorted()}): $v")
   }
 
   fun writeTts(context: Context, on: Boolean) = put(context, TTS_KEY, on)
@@ -92,7 +132,8 @@ object CoreSwitch {
 
   fun writePlayer(context: Context, on: Boolean) = put(context, PLAYER_KEY, on)
 
+  /** A choice made now is a choice under the current defaults: the marker goes with it, so the next load keeps it */
   private fun put(context: Context, key: String, on: Boolean) {
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(key, on).commit()
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(key, on).putInt(DEFAULTS_VERSION_KEY, DEFAULTS_VERSION).commit()
   }
 }

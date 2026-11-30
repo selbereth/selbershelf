@@ -182,9 +182,11 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
       // key-up codes that Kotlin does not handle answer false here, as before. Only while the core is ready (else Kotlin)
       if (com.audiobookshelf.app.core.CoreSwitch.corePlayer && com.audiobookshelf.app.core.CoreHost.isReady) {
         if (keyEvent == null) return true
-        if (keyEvent.action == KeyEvent.ACTION_UP && keyEvent.keyCode !in CORE_UP_KEYS) return false
+        // The fact the core needs: read aloud (TTS) is alive, so the core sends the key to it (player.js readAloudKeyPlan)
+        val readAloud = com.audiobookshelf.app.tts.TtsService.instance != null
+        if (!readAloud && keyEvent.action == KeyEvent.ACTION_UP && keyEvent.keyCode !in CORE_UP_KEYS) return false
         if (keyEvent.action == KeyEvent.ACTION_DOWN || keyEvent.action == KeyEvent.ACTION_UP) {
-          com.audiobookshelf.app.core.CoreHost.emit("player", "mediaKey", org.json.JSONObject().put("keyCode", keyEvent.keyCode).put("action", keyEvent.action))
+          com.audiobookshelf.app.core.CoreHost.emit("player", "mediaKey", org.json.JSONObject().put("keyCode", keyEvent.keyCode).put("action", keyEvent.action).put("readAloud", readAloud))
         }
         return true
       }
