@@ -331,3 +331,43 @@ export function playbackEvent(name, currentTime, syncResult, nowMs) {
     timestamp: nowMs
   }
 }
+
+/** A relative path as a file URL under `base` (the encoding of iOS URL paths: letters, digits and -._~!$&'()*+,;=:@ stay as they are) */
+export function fileUrl(base, path) {
+  const keep = /%(21|24|26|27|28|29|2A|2B|2C|3B|3D|3A|40)/gi
+  const encoded = path.split('/').map((part) => encodeURIComponent(part).replace(keep, (m) => decodeURIComponent(m))).join('/')
+  return base.replace(/\/?$/, '/') + encoded
+}
+
+/**
+ * An iOS local item as the UI and the rules use it: absolute contentUrl/coverContentUrl, and each file's contentUrl, absolutePath
+ * (a file system path, for files.exists) and basePath, from the relative `_contentUrl` paths. base = {url, path} of the downloads folder.
+ */
+export function presentLocalItem(item, base) {
+  const url = (p) => (typeof p === 'string' ? fileUrl(base.url, p) : null)
+  const path = (p) => (typeof p === 'string' ? base.path.replace(/\/$/, '') + '/' + p : null)
+  const out = {
+    ...item,
+    contentUrl: url(item._contentUrl),
+    coverContentUrl: url(item._coverContentUrl),
+    localFiles: (item.localFiles || []).map((f) => ({ ...f, contentUrl: url(f._contentUrl), absolutePath: path(f._contentUrl), basePath: f.filename ?? null }))
+  }
+  const ebook = item.media && item.media.ebookFile
+  if (ebook && '_contentUrl' in ebook) out.media = { ...item.media, ebookFile: { ...ebook, contentUrl: url(ebook._contentUrl) } }
+  return out
+}
+
+/** The stored shape again: the paths presentLocalItem added are taken off */
+export function unpresentLocalItem(item) {
+  const { contentUrl: _c, coverContentUrl: _cc, ...rest } = item
+  rest.localFiles = (item.localFiles || []).map(({ contentUrl: _u, absolutePath: _a, basePath: _b, ...f }) => f)
+  const ebook = item.media && item.media.ebookFile
+  if (ebook && '_contentUrl' in ebook) {
+    const { contentUrl: _e, ...e } = ebook
+    rest.media = { ...item.media, ebookFile: e }
+  }
+  return rest
+}
+
+/** The secure-storage key of a connection's access token (iOS keeps it there, never in the store JSON; StoreDatabase.swift TokenKeys) */
+export const accessKey = (configId) => 'access:' + configId

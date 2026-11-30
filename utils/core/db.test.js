@@ -2,11 +2,14 @@ import assert from 'assert'
 import { dbModule } from './modules/db'
 import * as rules from './modules/dbRules'
 
+const { accessKey } = rules
+
 // A fake native side: in-memory store, secure, files, device
-function setup({ existing = {}, coreUi = false } = {}) {
+function setup({ existing = {}, coreUi = false, coreStore = false } = {}) {
   const data = {} // collection -> {key: json string}
   const secure = {}
   const deviceCalls = []
+  const baseCalls = []
   const served = {}
   const ui = []
   let clock = 1_000_000
@@ -26,8 +29,9 @@ function setup({ existing = {}, coreUi = false } = {}) {
         if (method === 'delete') { const had = a.key in secure; delete secure[a.key]; return { removed: had } }
       }
       if (connector === 'files' && method === 'exists') return { exists: existing[a.contentUrl || a.path] !== false }
+      if (connector === 'files' && method === 'base') { baseCalls.push(1); return { url: 'file:///var/mobile/Containers/Data/Application/ABC/Documents/', path: '/var/mobile/Containers/Data/Application/ABC/Documents' } }
       if (connector === 'device') { deviceCalls.push(a); return }
-      if (connector === 'system' && method === 'flags') return { coreSaver: false, coreSleep: false, coreUi }
+      if (connector === 'system' && method === 'flags') return { coreSaver: false, coreSleep: false, coreUi, coreStore }
       throw new Error('unexpected ' + connector + '.' + method)
     }
   }
@@ -35,7 +39,7 @@ function setup({ existing = {}, coreUi = false } = {}) {
   const call = (name, args) => served['db.' + name](args)
   const put = (c, k, v) => ((data[c] ||= {})[k] = JSON.stringify(v))
   const get = (c, k) => (data[c] && k in data[c] ? JSON.parse(data[c][k]) : null)
-  return { call, put, get, data, secure, deviceCalls, ui, tick: (ms) => (clock += ms), mod, now: () => clock }
+  return { call, put, get, data, secure, deviceCalls, baseCalls, ui, tick: (ms) => (clock += ms), mod, now: () => clock }
 }
 
 const book = (id, extra = {}) => ({
@@ -319,6 +323,100 @@ const tests = {
     await t.call('clearSession', { serverConnectionConfigId: cfg.id })
     assert.deepStrictEqual(t.ui.map(([e]) => e), ['deviceChanged', 'onTokenRefreshFailure'])
     assert.strictEqual(t.ui[0][1].deviceData.lastServerConnectionConfigId, null)
+  },
+  async 'token store on: the access token goes to secure storage, the record keeps no token, a read gives it back'() {
+    const t = setup({ coreStore: true })
+    await t.mod.start()
+    const cfg = await t.call('setCurrentServerConnectionConfig', { id: null, userId: 'u', username: 'sam', version: '1', token: 'ACCESS-XYZ', refreshToken: 'REFRESH-XYZ', address: 'https://s' })
+    assert.ok(!JSON.stringify(t.get('device', 'data')).includes('ACCESS-XYZ'), 'the device record holds no access token')
+    assert.strictEqual(t.get('device', 'data').serverConnectionConfigs[0].tokenInSecure, true)
+    assert.strictEqual(t.secure[accessKey(cfg.id)], 'ACCESS-XYZ')
+    assert.strictEqual(t.secure[cfg.id], 'REFRESH-XYZ', 'the refresh token keeps its own key, as before')
+    const data = await t.call('getDeviceData')
+    assert.strictEqual(data.serverConnectionConfigs[0].token, 'ACCESS-XYZ')
+    assert.deepStrictEqual((await t.call('getAccessToken', { serverConnectionConfigId: cfg.id })), { token: 'ACCESS-XYZ' })
+  },
+  async 'token store off: the token is kept in the record as before and nothing is written to secure storage for it'() {
+    const t = setup({ coreStore: false })
+    await t.mod.start()
+    const cfg = await t.call('setCurrentServerConnectionConfig', { id: null, userId: 'u', username: 'sam', version: '1', token: 'ACCESS-OFF', address: 'https://s' })
+    assert.strictEqual(t.get('device', 'data').serverConnectionConfigs[0].token, 'ACCESS-OFF')
+    assert.strictEqual(t.secure[accessKey(cfg.id)], undefined)
+  },
+  async 'a record with no token gets it from secure storage on read (switch on or off)'() {
+    const t = setup({ coreStore: false })
+    await t.mod.start()
+    t.put('device', 'data', { serverConnectionConfigs: [{ id: 'cfg-x', name: 'x', address: 'https://x', username: 'u', token: '', tokenInSecure: true }], lastServerConnectionConfigId: 'cfg-x' })
+    t.secure[accessKey('cfg-x')] = 'FROM-KEYCHAIN'
+    assert.strictEqual((await t.call('getAccessToken', { serverConnectionConfigId: 'cfg-x' })).token, 'FROM-KEYCHAIN')
+  },
+  async 'a record with no token and no tokenInSecure (Android, signed out) makes no secure call'() {
+    const t = setup({ coreStore: false })
+    await t.mod.start()
+    t.put('device', 'data', { serverConnectionConfigs: [{ id: 'cfg-y', name: 'y', address: 'https://y', username: 'u', token: '' }], lastServerConnectionConfigId: 'cfg-y' })
+    t.secure[accessKey('cfg-y')] = 'MUST-NOT-BE-READ'
+    assert.strictEqual((await t.call('getAccessToken', { serverConnectionConfigId: 'cfg-y' })).token, '')
+  },
+  async 'switch off after on: a save keeps a moved token out of the record (it stays in secure storage)'() {
+    const t = setup({ coreStore: false })
+    await t.mod.start()
+    t.put('device', 'data', { serverConnectionConfigs: [{ id: 'cfg-m', name: 'm', address: 'https://m', username: 'u', tokenInSecure: true }], lastServerConnectionConfigId: 'cfg-m' })
+    t.secure[accessKey('cfg-m')] = 'MOVED-TOKEN'
+    await t.call('updateDeviceSettings', { languageCode: 'de-de' })
+    assert.ok(!JSON.stringify(t.get('device', 'data')).includes('MOVED-TOKEN'), 'no token back in the store JSON')
+    assert.strictEqual((await t.call('getAccessToken', { serverConnectionConfigId: 'cfg-m' })).token, 'MOVED-TOKEN')
+  },
+  async 'removing a connection also removes its access token when the switch is on'() {
+    const t = setup({ coreStore: true })
+    await t.mod.start()
+    const cfg = await t.call('setCurrentServerConnectionConfig', { id: null, userId: 'u', username: 'sam', version: '1', token: 'GONE-TOKEN', address: 'https://s' })
+    await t.call('removeServerConnectionConfig', { serverConnectionConfigId: cfg.id })
+    assert.strictEqual(t.secure[accessKey(cfg.id)], undefined)
+  },
+  async 'iOS item with relative paths: reads get absolute paths, writes store them relative again'() {
+    const t = setup()
+    t.put('localLibraryItems', 'local_i', {
+      id: 'local_i', basePath: 'Book', _contentUrl: 'Book Folder', _coverContentUrl: 'Book Folder/cover.jpg', mediaType: 'book', isInvalid: false, isLocal: true,
+      serverConnectionConfigId: 'cfg', libraryItemId: 'li_i',
+      media: { duration: 10, tracks: [{ index: 1, localFileId: 'fa' }, { index: 2, localFileId: 'fb' }], ebookFile: { ino: '1', _contentUrl: 'Book Folder/b.epub' } },
+      localFiles: [{ id: 'fa', filename: 'a b.m4a', _contentUrl: 'Book Folder/a b.m4a', mimeType: 'audio/mp4', size: 1 }, { id: 'fb', filename: 'b.m4a', _contentUrl: 'Book Folder/b.m4a', mimeType: 'audio/mp4', size: 1 }]
+    })
+    const item = await t.call('getLocalLibraryItem', { id: 'local_i' })
+    const docs = 'file:///var/mobile/Containers/Data/Application/ABC/Documents/'
+    assert.strictEqual(item.contentUrl, docs + 'Book%20Folder')
+    assert.strictEqual(item.coverContentUrl, docs + 'Book%20Folder/cover.jpg')
+    assert.strictEqual(item.localFiles[0].contentUrl, docs + 'Book%20Folder/a%20b.m4a')
+    assert.strictEqual(item.localFiles[0].absolutePath, '/var/mobile/Containers/Data/Application/ABC/Documents/Book Folder/a b.m4a')
+    assert.strictEqual(item.localFiles[0].basePath, 'a b.m4a')
+    assert.strictEqual(item.media.ebookFile.contentUrl, docs + 'Book%20Folder/b.epub')
+    const changed = await t.call('updateLocalTrackOrder', { localLibraryItemId: 'local_i', tracks: [{ localFileId: 'fb' }, { localFileId: 'fa' }] })
+    assert.ok(changed, 'the order changed')
+    const raw = JSON.stringify(t.get('localLibraryItems', 'local_i'))
+    assert.ok(!raw.includes('/var/mobile'), 'no container path is stored')
+    assert.strictEqual(t.get('localLibraryItems', 'local_i').localFiles[0]._contentUrl, 'Book Folder/a b.m4a')
+    assert.strictEqual(t.baseCalls.length, 1, 'the folder is asked once')
+  },
+  async 'iOS cleanup probes the file system path of each file'() {
+    const t = setup({ existing: { '/var/mobile/Containers/Data/Application/ABC/Documents/B/gone.m4a': false } })
+    t.put('localLibraryItems', 'local_c', {
+      id: 'local_c', basePath: 'B', _contentUrl: 'B', _coverContentUrl: null, mediaType: 'book', isLocal: true, serverConnectionConfigId: 'cfg', libraryItemId: 'li_c',
+      media: { duration: 10, tracks: [{ index: 1, localFileId: 'k' }, { index: 2, localFileId: 'g' }] },
+      localFiles: [{ id: 'k', filename: 'kept.m4a', _contentUrl: 'B/kept.m4a', size: 1 }, { id: 'g', filename: 'gone.m4a', _contentUrl: 'B/gone.m4a', size: 1 }]
+    })
+    const r = await t.call('cleanup', {})
+    assert.strictEqual(r.itemsChanged, 1)
+    const stored = t.get('localLibraryItems', 'local_c')
+    assert.deepStrictEqual(stored.localFiles.map((f) => f.id), ['k'], 'only the missing file is removed')
+    assert.ok(!('absolutePath' in stored.localFiles[0]), 'stored relative')
+  },
+  async 'Android items (no _contentUrl) pass through untouched, and the folder is never asked for'() {
+    const t = setup()
+    t.put('localLibraryItems', 'a1', book('a1'))
+    const item = await t.call('getLocalLibraryItem', { id: 'a1' })
+    assert.deepStrictEqual(item, book('a1'))
+    await t.call('updateLocalTrackOrder', { localLibraryItemId: 'a1', tracks: [{ localFileId: 'a1b' }, { localFileId: 'a1a' }] })
+    assert.strictEqual(t.get('localLibraryItems', 'a1').contentUrl, '', 'stored as it was')
+    assert.strictEqual(t.baseCalls.length, 0)
   },
   async 'base64 id matches Android URL_SAFE'() {
     assert.strictEqual(rules.base64Id('a?b>c@d', (s) => Buffer.from(s, 'binary').toString('base64')), 'YT9iPmNAZA==')

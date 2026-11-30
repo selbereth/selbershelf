@@ -8,21 +8,38 @@
  */
 import * as rules from './dbRules'
 
+const { accessKey } = rules
+
 const { COLLECTIONS: C } = rules
 
 export function dbModule(bridge, { log = console.log, now = () => Date.now(), emitToUi = () => {}, btoa = globalThis.btoa } = {}) {
   const parse = (s) => JSON.parse(s)
 
+  // iOS local items keep paths relative to the downloads folder (`_contentUrl`, store move 2026-11-26; the app's container path changes
+  // on reinstall). Reads add the absolute paths the UI and the rules use, writes take them off again. Android items have no
+  // `_contentUrl`, so they pass through untouched and the folder is never asked for.
+  let filesBase = null
+  const isRelativeItem = (i) => !!i && typeof i === 'object' && ('_contentUrl' in i || (i.localFiles || []).some((f) => f && '_contentUrl' in f))
+  const present = async (item) => {
+    if (!isRelativeItem(item)) return item
+    if (!filesBase) filesBase = await bridge.call('files', 'base', {})
+    return rules.presentLocalItem(item, filesBase)
+  }
+  const unpresent = (item) => (isRelativeItem(item) ? rules.unpresentLocalItem(item) : item)
+
   const store = {
     async get(collection, key) {
       const r = await bridge.call('store', 'get', { collection, key })
-      return r && r.value !== null && r.value !== undefined ? parse(r.value) : null
+      const v = r && r.value !== null && r.value !== undefined ? parse(r.value) : null
+      return collection === C.localLibraryItems ? present(v) : v
     },
     async list(collection) {
       const r = await bridge.call('store', 'list', { collection })
-      return ((r && r.items) || []).map((i) => parse(i.value))
+      const all = ((r && r.items) || []).map((i) => parse(i.value))
+      return collection === C.localLibraryItems ? Promise.all(all.map(present)) : all
     },
-    put: (collection, key, value) => bridge.call('store', 'put', { collection, key, value: JSON.stringify(value) }),
+    put: (collection, key, value) =>
+      bridge.call('store', 'put', { collection, key, value: JSON.stringify(collection === C.localLibraryItems ? unpresent(value) : value) }),
     delete: (collection, key) => bridge.call('store', 'delete', { collection, key })
   }
 
@@ -40,22 +57,54 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
   // keeps its own copy of the device data, as before. While it is on, every saved device data goes to the visible UI as `deviceChanged`
   // (so a change the core makes on its own, such as a sign-out after a refused refresh, reaches the UI's copy too)
   let mirror = false
+  // iOS (system.flags coreStore, always true there: the core store is its only database): access tokens are kept in secure storage
+  // under access:<id>, not in the device record. Android never sets it, so its records keep the token as before.
+  let tokenStore = false
   async function start() {
     try {
       const flags = await bridge.call('system', 'flags', {})
       mirror = !!(flags && flags.coreUi === true)
+      tokenStore = !!(flags && flags.coreStore === true)
     } catch (e) {
       mirror = false
+      tokenStore = false
       log('db: switch not read, UI mirror off: ' + e.message)
     }
     return mirror
   }
 
   async function readDevice() {
-    return rules.normalizeDeviceData(await store.get(C.device, 'data')).data
+    const data = rules.normalizeDeviceData(await store.get(C.device, 'data')).data
+    for (const c of data.serverConnectionConfigs) {
+      // Only a record whose token was moved (tokenInSecure, set by the store move) is filled from secure storage, so a record that
+      // never had one (Android, a signed-out iOS connection) makes no new native call
+      if (!c.token && c.tokenInSecure === true) {
+        const r = await bridge.call('secure', 'get', { key: accessKey(c.id) })
+        if (r && typeof r.value === 'string' && r.value !== '') c.token = r.value
+      }
+    }
+    return data
   }
   const saveDevice = async (data) => {
-    await store.put(C.device, 'data', data)
+    // Each token goes to secure storage and the record keeps the connection without it: always with the switch on, and for a
+    // connection whose token was moved once (tokenInSecure) also with the switch off, so a token never returns to the store JSON.
+    // Android never has tokenInSecure and never sets coreStore, so it saves as before.
+    const moves = (c) => tokenStore || c.tokenInSecure === true
+    if (data.serverConnectionConfigs.some(moves)) {
+      const configs = []
+      for (const c of data.serverConnectionConfigs) {
+        if (!moves(c)) {
+          configs.push(c)
+          continue
+        }
+        if (c.token) await bridge.call('secure', 'put', { key: accessKey(c.id), value: c.token })
+        const { token: _kept, ...rest } = c
+        configs.push(c.token || c.tokenInSecure ? { ...rest, tokenInSecure: true } : rest)
+      }
+      await store.put(C.device, 'data', { ...data, serverConnectionConfigs: configs })
+    } else {
+      await store.put(C.device, 'data', data)
+    }
     if (mirror) emitToUi('deviceChanged', { deviceData: data })
   }
 
@@ -127,6 +176,8 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
   define('removeServerConnectionConfig', async ({ serverConnectionConfigId }) => {
     await bridge.call('secure', 'delete', { key: serverConnectionConfigId })
     const data = await readDevice()
+    const moved = data.serverConnectionConfigs.some((c) => c.id === serverConnectionConfigId && c.tokenInSecure === true)
+    if (tokenStore || moved) await bridge.call('secure', 'delete', { key: accessKey(serverConnectionConfigId) })
     const wasCurrent = data.lastServerConnectionConfigId === serverConnectionConfigId
     data.serverConnectionConfigs = data.serverConnectionConfigs.filter((c) => c.id !== serverConnectionConfigId)
     if (wasCurrent) data.lastServerConnectionConfigId = null
