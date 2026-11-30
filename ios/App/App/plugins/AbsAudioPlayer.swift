@@ -7,7 +7,6 @@
 
 import Foundation
 import Capacitor
-import RealmSwift
 import Network
 
 @objc(AbsAudioPlayer)

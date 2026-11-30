@@ -6,25 +6,24 @@
 //
 
 import Foundation
-import RealmSwift
 
 class DownloadItemPart: Object, Codable {
-    @Persisted(primaryKey: true) var id = ""
-    @Persisted var downloadItemId: String?
-    @Persisted var filename: String?
-    @Persisted var fileSize: Double = 0
-    @Persisted var itemTitle: String?
-    @Persisted var serverPath: String?
-    @Persisted var audioTrack: AudioTrack?
-    @Persisted var episode: PodcastEpisode?
-    @Persisted var ebookFile: EBookFile?
-    @Persisted var completed: Bool = false
-    @Persisted var moved: Bool = false
-    @Persisted var failed: Bool = false
-    @Persisted var uri: String?
-    @Persisted var destinationUri: String?
-    @Persisted var progress: Double = 0
-    @Persisted var bytesDownloaded: Double = 0
+    var id = ""
+    var downloadItemId: String?
+    var filename: String?
+    var fileSize: Double = 0
+    var itemTitle: String?
+    var serverPath: String?
+    var audioTrack: AudioTrack?
+    var episode: PodcastEpisode?
+    var ebookFile: EBookFile?
+    var completed: Bool = false
+    var moved: Bool = false
+    var failed: Bool = false
+    var uri: String?
+    var destinationUri: String?
+    var progress: Double = 0
+    var bytesDownloaded: Double = 0
     
     private enum CodingKeys : String, CodingKey {
         case id, downloadItemId, filename, fileSize, itemTitle, completed, moved, failed, progress, bytesDownloaded

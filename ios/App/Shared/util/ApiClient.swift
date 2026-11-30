@@ -166,8 +166,8 @@ class ApiClient {
         
         AbsLogger.info(message: "handleTokenRefresh: Attempting to refresh auth tokens for server \(serverConfig.name)")
         
-        // Get refresh token from secure storage
-        guard let refreshToken = secureStorage.getRefreshToken(serverConnectionConfigId: serverConfig.id) else {
+        // Get refresh token from secure storage (the core's Keychain key while the core store owns the data)
+        guard let refreshToken = getRefreshToken(serverConfig.id) else {
             AbsLogger.error(message: "handleTokenRefresh: No refresh token available for server \(serverConfig.name)")
             handleRefreshFailure()
             callback?(nil)
@@ -213,13 +213,18 @@ class ApiClient {
         }
     }
     
+    /// The refresh token, in the core's Keychain key (the same one the core uses, StoreDatabase.swift)
+    private static func getRefreshToken(_ serverConnectionConfigId: String) -> String? {
+        return SecureConnector.value(TokenKeys.refresh(serverConnectionConfigId))
+    }
+
     /**
      * Updates the stored tokens with new access and refresh tokens
      */
     private static func updateTokens(newAccessToken: String, newRefreshToken: String, serverConnectionConfigId: String) {
         // Update the refresh token in secure storage if it's new
-        if newRefreshToken != secureStorage.getRefreshToken(serverConnectionConfigId: serverConnectionConfigId) {
-            let hasStored = secureStorage.storeRefreshToken(serverConnectionConfigId: serverConnectionConfigId, refreshToken: newRefreshToken)
+        if newRefreshToken != getRefreshToken(serverConnectionConfigId) {
+            let hasStored = SecureConnector.setValue(TokenKeys.refresh(serverConnectionConfigId), newRefreshToken)
             AbsLogger.info(message: "updateTokens: Updated refresh token in secure storage. Stored=\(hasStored)")
         }
         
@@ -317,7 +322,7 @@ class ApiClient {
         let configId = Store.serverConfig?.id
         Store.serverConfig = nil
         if let configId = configId {
-            _ = secureStorage.removeRefreshToken(serverConnectionConfigId: configId)
+            SecureConnector.remove(TokenKeys.refresh(configId))
         }
         
         // Notify webview frontend about token refresh failure
@@ -500,96 +505,9 @@ class ApiClient {
         }
     }
     
-    public static func reportPlaybackProgress(report: PlaybackReport, sessionId: String) async -> Bool {
-        return await withCheckedContinuation { continuation in
-            postResourceWithTokenRefresh(endpoint: "api/session/\(sessionId)/sync", parameters: report) { success in
-                continuation.resume(returning: success)
-            }
-        }
-    }
-    
-    public static func reportLocalPlaybackProgress(_ session: PlaybackSession) async -> Bool {
-        return await withCheckedContinuation { continuation in
-            let payload = PartialPlaybackSessionSyncPayload(from: session, includeDeviceInfo: true)
-            postResourceWithTokenRefresh(endpoint: "api/session/local", parameters: payload) { success in
-                continuation.resume(returning: success)
-            }
-        }
-    }
-    
-    public static func reportAllLocalPlaybackSessions(_ sessions: [PlaybackSession]) async -> Bool {
-        return await withCheckedContinuation { continuation in
-            let payload = LocalPlaybackSessionSyncAllPayload(
-                sessions: sessions.map { PartialPlaybackSessionSyncPayload(from: $0, includeDeviceInfo: false) },
-                deviceInfo: sessions.first?.deviceInfo
-            )
-            postResourceWithTokenRefresh(endpoint: "api/session/local-all", parameters: payload) { success in
-                continuation.resume(returning: success)
-            }
-        }
-    }
-    
-    public static func syncLocalSessionsWithServer(isFirstSync: Bool) async {
-        do {
-            // Sync server progress with local media progress
-            let localMediaProgressList = Database.shared.getAllLocalMediaProgress().filter {
-                $0.serverConnectionConfigId == Store.serverConfig?.id
-            }.map { $0.freeze() }
-            AbsLogger.info(message: "syncLocalSessionsWithServer: Found \(localMediaProgressList.count) local media progress for server")
-            
-            if (localMediaProgressList.isEmpty) {
-                AbsLogger.info(message: "syncLocalSessionsWithServer: No local progress to sync")
-            } else {
-                let currentUser = await ApiClient.getCurrentUser()
-                guard let currentUser = currentUser else {
-                    AbsLogger.info(message: "syncLocalSessionsWithServer: No User")
-                    return
-                }
-                try currentUser.mediaProgress.forEach { mediaProgress in
-                    let localMediaProgress = localMediaProgressList.first { lmp in
-                        if (lmp.episodeId != nil) {
-                            return lmp.episodeId == mediaProgress.episodeId
-                        } else {
-                            return lmp.libraryItemId == mediaProgress.libraryItemId
-                        }
-                    }
-                    if (localMediaProgress != nil && mediaProgress.lastUpdate > localMediaProgress!.lastUpdate) {
-                        AbsLogger.info(message: "syncLocalSessionsWithServer: Updating local media progress \(localMediaProgress!.id) with server media progress")
-                        if let localMediaProgress = localMediaProgress?.thaw() {
-                            try localMediaProgress.updateFromServerMediaProgress(mediaProgress)
-                        }
-                    } else if (localMediaProgress != nil) {
-                        AbsLogger.info(message: "syncLocalSessionsWithServer: Local progress for \(localMediaProgress!.id) is more recent then server progress")
-                    }
-                }
-            }
-            
-            // Send saved playback sessions to server and remove them from db
-            let playbackSessions = Database.shared.getAllPlaybackSessions().filter {
-                $0.serverConnectionConfigId == Store.serverConfig?.id
-            }.map { $0.freeze() }
-            AbsLogger.info(message: "syncLocalSessionsWithServer: Found \(playbackSessions.count) playback sessions for server (first sync: \(isFirstSync))")
-            if (!playbackSessions.isEmpty) {
-                let success = await ApiClient.reportAllLocalPlaybackSessions(playbackSessions)
-                if (success) {
-                    // Remove sessions from db
-                    try playbackSessions.forEach { session in
-                        AbsLogger.info(message: "syncLocalSessionsWithServer: Handling \(session.displayTitle ?? "") (\(session.id)) \(session.isActiveSession)")
-                        // On first sync then remove all sessions
-                        if (!session.isActiveSession || isFirstSync) {
-                            if let session = session.thaw() {
-                                try session.delete()
-                            }
-                        }
-                    }
-                }
-            }
-        } catch {
-            debugPrint(error)
-            return
-        }
-    }
-    
+    // Progress reports (api/session/<id>/sync, api/session/local) and the upload of saved sessions (api/session/local-all) are
+    // sent by the JS core: utils/core/modules/saver.js, progress.js and sync.js. The native copies were removed (2026-11-26).
+
     public static func updateMediaProgress<T:Encodable>(libraryItemId: String, episodeId: String?, payload: T, callback: @escaping () -> Void) {
         AbsLogger.info(message: "updateMediaProgress \(libraryItemId) \(episodeId ?? "NIL") \(payload)")
         let endpoint = episodeId?.isEmpty ?? true ? "api/me/progress/\(libraryItemId)" : "api/me/progress/\(libraryItemId)/\(episodeId ?? "")"

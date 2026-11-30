@@ -6,14 +6,13 @@
 //
 
 import Foundation
-import RealmSwift
 
 class Library: EmbeddedObject, Codable {
-    @Persisted var id: String = ""
-    @Persisted var name: String = "Unknown"
-    @Persisted var folders = List<Folder>()
-    @Persisted var icon: String = ""
-    @Persisted var mediaType: String = ""
+    var id: String = ""
+    var name: String = "Unknown"
+    var folders = List<Folder>()
+    var icon: String = ""
+    var mediaType: String = ""
     
     private enum CodingKeys : String, CodingKey {
         case id, name, folders, icon, mediaType

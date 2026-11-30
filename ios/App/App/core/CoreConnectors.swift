@@ -30,7 +30,11 @@ final class HttpConnector: CoreConnector {
         } else if verb == "POST" || verb == "PUT" || verb == "PATCH" {
             request.httpBody = Data()
         }
+        // A save sent on pause must reach the server even when the app goes to the background meanwhile (iOS suspends it within
+        // seconds): the request holds a background task until it answers
+        let background = BackgroundGrace.begin("core.http")
         URLSession.shared.dataTask(with: request) { data, response, error in
+            BackgroundGrace.end(background)
             if let error = error {
                 return reply(false, error.localizedDescription)
             }
@@ -66,20 +70,43 @@ final class StoreConnector: CoreConnector {
         return dict
     }
 
-    /// Changes the cached collection in place and writes it to disk
-    private func mutate(_ collection: String, _ change: (inout [String: String]) -> Void) {
+    /// Changes the cached collection in place and writes it to disk. False when the write failed (the cache is then dropped, so
+    /// the next read comes from the file that is still on disk, which `.atomic` leaves whole).
+    @discardableResult
+    private func mutate(_ collection: String, _ change: (inout [String: String]) -> Void) -> Bool {
         var c = load(collection)
         change(&c)
         cache[collection] = c
-        save(collection)
+        return save(collection)
     }
 
-    private func save(_ collection: String) {
+    @discardableResult
+    private func save(_ collection: String) -> Bool {
         let file = directory().appendingPathComponent("\(collection).json")
-        if let data = try? JSONSerialization.data(withJSONObject: cache[collection] ?? [:]) {
-            try? data.write(to: file, options: .atomic)
+        guard let data = try? JSONSerialization.data(withJSONObject: cache[collection] ?? [:]) else {
+            cache[collection] = nil
+            NSLog("[core store] %@: could not encode the collection", collection)
+            return false
+        }
+        do {
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch {
+            cache[collection] = nil
+            NSLog("[core store] %@: write failed %@", collection, error.localizedDescription)
+            return false
         }
     }
+
+    /// Synchronous access for native code that reads the same rows as the core (StoreDatabase). Never call from the store queue.
+    func getSync(_ collection: String, _ key: String) -> String? { queue.sync { self.load(collection)[key] } }
+    func listSync(_ collection: String) -> [String: String] { queue.sync { self.load(collection) } }
+    @discardableResult
+    func putSync(_ collection: String, _ key: String, _ value: String) -> Bool { queue.sync { self.mutate(collection) { $0[key] = value } } }
+    @discardableResult
+    func deleteSync(_ collection: String, _ key: String) -> Bool { queue.sync { self.mutate(collection) { $0.removeValue(forKey: key) } } }
+    @discardableResult
+    func clearSync(_ collection: String) -> Bool { queue.sync { self.mutate(collection) { $0 = [:] } } }
 
     func call(_ method: String, _ args: [String: Any], reply: @escaping (Bool, String) -> Void) {
         guard let collection = args["collection"] as? String else { return reply(false, "no collection") }
@@ -91,22 +118,22 @@ final class StoreConnector: CoreConnector {
                 reply(true, CoreHost.json(["value": value]))
             case "put":
                 let key = args["key"] as? String ?? ""
-                self.mutate(collection) { $0[key] = args["value"] as? String ?? "" }
-                reply(true, "")
+                let ok = self.mutate(collection) { $0[key] = args["value"] as? String ?? "" }
+                reply(ok, ok ? "" : "store write failed")
             case "putMany":
                 let items = (args["items"] as? [[String: Any]]) ?? []
-                self.mutate(collection) { c in
+                let ok = self.mutate(collection) { c in
                     for item in items { c[item["key"] as? String ?? ""] = item["value"] as? String ?? "" }
                 }
-                reply(true, "")
+                reply(ok, ok ? "" : "store write failed")
             case "delete":
                 let key = args["key"] as? String ?? ""
-                self.mutate(collection) { $0.removeValue(forKey: key) }
-                reply(true, "")
+                let ok = self.mutate(collection) { $0.removeValue(forKey: key) }
+                reply(ok, ok ? "" : "store write failed")
             case "clear":
                 self.cache[collection] = [:]
-                self.save(collection)
-                reply(true, "")
+                let ok = self.save(collection)
+                reply(ok, ok ? "" : "store write failed")
             case "list":
                 let items = self.load(collection).map { ["key": $0.key, "value": $0.value] }
                 reply(true, CoreHost.json(["items": items]))
@@ -119,11 +146,35 @@ final class StoreConnector: CoreConnector {
 
 /// `secure`: the Keychain. get({key}) -> {value}, put({key, value}) -> {stored}, delete({key}) -> {removed}.
 final class SecureConnector: CoreConnector {
-    private let service = "com.selbereth.audiobookshelf.core"
+    private static let service = "com.selbereth.audiobookshelf.core"
+    private var service: String { SecureConnector.service }
 
-    private func query(_ key: String) -> [String: Any] {
+    private static func query(_ key: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
     }
+    private func query(_ key: String) -> [String: Any] { SecureConnector.query(key) }
+
+    /// The same Keychain items, for native code (StoreDatabase, ApiClient while the store owns the data)
+    static func value(_ key: String) -> String? {
+        var q = query(key)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    static func setValue(_ key: String, _ value: String) -> Bool {
+        SecItemDelete(query(key) as CFDictionary)
+        var q = query(key)
+        q[kSecValueData as String] = value.data(using: .utf8) ?? Data()
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    @discardableResult
+    static func remove(_ key: String) -> Bool { SecItemDelete(query(key) as CFDictionary) == errSecSuccess }
 
     func call(_ method: String, _ args: [String: Any], reply: @escaping (Bool, String) -> Void) {
         let key = args["key"] as? String ?? ""
@@ -207,17 +258,25 @@ final class SystemConnector: CoreConnector {
             let current = path ?? monitor.currentPath
             reply(true, CoreHost.json(SystemConnector.facts(current)))
         case "flags":
-            reply(true, CoreHost.json(CoreSwitch.all()))
+            var flags: [String: Any] = CoreSwitch.all()
+            // Not a switch: on iOS the core store is the only database, so access tokens always live in Keychain (db.js tokenStore)
+            flags["coreStore"] = true
+            for name in CoreSwitch.alwaysOn { flags[name] = true }
+            reply(true, CoreHost.json(flags))
         default:
             reply(false, "unknown system.\(method)")
         }
     }
 }
 
-/// The core switches (the iOS counterpart of CoreSwitch.kt). Default off. Keys `core.<name>` in UserDefaults; set with
+/// The core switches (the iOS counterpart of CoreSwitch.kt). Default off, except `alwaysOn`. Keys `core.<name>` in UserDefaults; set with
 /// `-core.coreSaver YES` at launch or `defaults write`. Read once per process: freeze() at core start, like Android's load().
 enum CoreSwitch {
-    static let names = ["coreSaver", "coreSleep", "coreUi", "corePebble", "coreDownload"]
+    // coreTts is not here yet: it needs a tts connector on iOS (plan i8)
+    static let names = ["coreSleep", "coreUi", "corePebble", "coreDownload", "coreCast"]
+    /// Not switches on iOS: the core is the only owner of these rules (progress saving, session sync and listening time: saver.js;
+    /// resume rewind: player.js). The native copies were removed (2026-11-26), so turning one off would leave no owner.
+    static let alwaysOn = ["coreSaver", "corePlayer"]
     private static var frozen: [String: Bool]?
 
     static func isOn(_ name: String) -> Bool {
@@ -225,12 +284,18 @@ enum CoreSwitch {
     }
 
     /// The values the core sees for this process (read at first use, then kept)
+    private static let freezeLock = NSLock()
+
     static func freeze() {
-        if frozen == nil { frozen = Dictionary(uniqueKeysWithValues: names.map { ($0, isOn($0)) }) }
+        freezeLock.lock(); defer { freezeLock.unlock() }
+        if frozen == nil {
+            frozen = Dictionary(uniqueKeysWithValues: names.map { ($0, isOn($0)) })
+        }
     }
 
     static func all() -> [String: Bool] {
         freeze()
+        freezeLock.lock(); defer { freezeLock.unlock() }
         return frozen ?? [:]
     }
 }
@@ -275,6 +340,9 @@ final class UiConnector: CoreConnector {
         let event = (args["event"] as? String) ?? "?"
         let data = (args["data"] as? [String: Any]) ?? [:]
         let delivered = AbsCorePlugin.send(event, data)
+        #if DEBUG
+        NSLog("[core] ui.emit %@ delivered=%@", event, delivered ? "true" : "false")
+        #endif
         reply(true, CoreHost.json(["delivered": delivered]))
     }
 }
@@ -282,6 +350,11 @@ final class UiConnector: CoreConnector {
 /// `files.exists({path}) -> {exists}`. content: URLs have no iOS counterpart yet and report false.
 final class FilesConnector: CoreConnector {
     func call(_ method: String, _ args: [String: Any], reply: @escaping (Bool, String) -> Void) {
+        if method == "base" {
+            // The downloads folder (Documents): records hold paths relative to it, the core makes the UI's absolute ones from this
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            return reply(true, CoreHost.json(["url": docs.absoluteString, "path": docs.path]))
+        }
         guard method == "exists" else { return reply(false, "unknown files.\(method)") }
         if let path = args["path"] as? String {
             reply(true, CoreHost.json(["exists": FileManager.default.fileExists(atPath: path)]))

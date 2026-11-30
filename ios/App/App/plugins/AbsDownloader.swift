@@ -7,7 +7,6 @@
 
 import Foundation
 import Capacitor
-import RealmSwift
 
 @objc(AbsDownloader)
 public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDelegate {
@@ -65,19 +64,13 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
 
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         handleDownloadTaskUpdate(downloadTask: downloadTask) { downloadItem, downloadItemPart in
-            let realm = try Realm()
+            // The item was read from the core store just now (handleDownloadTaskUpdate): change its part, then save the item
             let partId = downloadItemPart.id
-
-            // Get fresh reference to the object in this realm
-            guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
-                throw LibraryItemDownloadError.downloadItemPartNotFound
-            }
-
-            try realm.write {
-                liveDownloadItemPart.bytesDownloaded = liveDownloadItemPart.fileSize
-                liveDownloadItemPart.progress = 100
-                liveDownloadItemPart.completed = true
-            }
+            let liveDownloadItemPart = downloadItemPart
+            liveDownloadItemPart.bytesDownloaded = liveDownloadItemPart.fileSize
+            liveDownloadItemPart.progress = 100
+            liveDownloadItemPart.completed = true
+            try Database.shared.saveDownloadItem(downloadItem)
             AbsLogger.info(message: "Download completed for \(liveDownloadItemPart.filename ?? partId)")
             
             do {
@@ -87,14 +80,12 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
                 }
                 try? FileManager.default.removeItem(at: destinationUrl)
                 try FileManager.default.moveItem(at: location, to: destinationUrl)
-                try realm.write {
-                    liveDownloadItemPart.moved = true
-                }
+                liveDownloadItemPart.moved = true
+                try Database.shared.saveDownloadItem(downloadItem)
                 AbsLogger.info(message: "Move completed for \(liveDownloadItemPart.filename ?? partId) to \(destinationUrl.path)")
             } catch {
-                try realm.write {
-                    liveDownloadItemPart.failed = true
-                }
+                liveDownloadItemPart.failed = true
+                try Database.shared.saveDownloadItem(downloadItem)
                 throw error
             }
         }
@@ -103,18 +94,9 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         handleDownloadTaskUpdate(downloadTask: task) { downloadItem, downloadItemPart in
             if let error = error {
-                let realm = try Realm()
-                let partId = downloadItemPart.id
-
-                // Get fresh reference to the object in this realm
-                guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
-                    throw LibraryItemDownloadError.downloadItemPartNotFound
-                }
-
-                try realm.write {
-                    liveDownloadItemPart.completed = true
-                    liveDownloadItemPart.failed = true
-                }
+                downloadItemPart.completed = true
+                downloadItemPart.failed = true
+                try Database.shared.saveDownloadItem(downloadItem)
                 throw error
             }
         }
@@ -132,18 +114,9 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
 
             // Only update the progress if we received accurate progress data
             if percentDownloaded >= 0.0 && percentDownloaded <= 100.0 {
-                let realm = try Realm()
-                let partId = downloadItemPart.id
-
-                // Get fresh reference to the object in this realm
-                guard let liveDownloadItemPart = realm.object(ofType: DownloadItemPart.self, forPrimaryKey: partId) else {
-                    throw LibraryItemDownloadError.downloadItemPartNotFound
-                }
-
-                try realm.write {
-                    liveDownloadItemPart.bytesDownloaded = Double(totalBytesWritten)
-                    liveDownloadItemPart.progress = percentDownloaded
-                }
+                downloadItemPart.bytesDownloaded = Double(totalBytesWritten)
+                downloadItemPart.progress = percentDownloaded
+                try Database.shared.saveDownloadItem(downloadItem)
             }
         }
     }
@@ -183,7 +156,6 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
             }
             
             // Update the progress
-            downloadItem = downloadItem.freeze()
             self.progressStatusQueue.async(flags: .barrier) {
                 self.downloadItemProgress.updateValue(downloadItem, forKey: downloadItem.id!)
             }
@@ -258,9 +230,8 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
                 }
                 var localLibraryItem = Database.shared.getLocalLibraryItem(byServerLibraryItemId: libraryItem.id)
                 if (localLibraryItem != nil && localLibraryItem!.isPodcast) {
-                    try? Realm().write {
-                        try? localLibraryItem?.addFiles(files, item: libraryItem)
-                    }
+                    try? localLibraryItem?.addFiles(files, item: libraryItem)
+                    try? Database.shared.saveLocalLibraryItem(localLibraryItem: localLibraryItem!)
                 } else {
                     localLibraryItem = LocalLibraryItem(libraryItem, localUrl: localDirectory, server: Store.serverConfig!, files: files, coverPath: coverFile)
                     try? Database.shared.saveLocalLibraryItem(localLibraryItem: localLibraryItem!)
@@ -323,7 +294,7 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
     }
     
     private func startLibraryItemDownload(_ item: LibraryItem, episode: PodcastEpisode?) throws {
-        let tracks = List<AudioTrack>()
+        var tracks = List<AudioTrack>()
         var episodeId: String?
         
         // Handle the different media type downloads

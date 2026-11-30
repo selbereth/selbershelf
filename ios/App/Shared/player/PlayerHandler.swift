@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import RealmSwift
 
 class PlayerHandler {
     private static var player: AudioPlayer?
@@ -14,11 +13,11 @@ class PlayerHandler {
     public static func startPlayback(sessionId: String, playWhenReady: Bool, playbackRate: Float) {
         guard let session = Database.shared.getPlaybackSession(id: sessionId) else { return }
         
-        // Clean up the existing player
+        // Clean up the existing player (it reports `closed` to the core)
         resetPlayer()
         
-        // Cleanup and sync old sessions
-        cleanupOldSessions(currentSessionId: sessionId)
+        // The core's saver and player rules take the session from here (the JSON of this session, in the core's shape)
+        AppPlayerReport.opened(session)
         
         // Set now playing info
         NowPlayingInfo.shared.setSessionMetadata(metadata: NowPlayingMetadata(id: session.id, itemId: session.libraryItemId!, title: session.displayTitle ?? "Unknown title", author: session.displayAuthor, series: nil, isLocal: session.isLocal))
@@ -28,12 +27,14 @@ class PlayerHandler {
     }
     
     public static func stopPlayback(currentSessionId: String? = nil) {
-        // Pause playback first, so we can sync our current progress
+        // Pause playback first (the core's saver saves and sends on `paused`, then closes on `closed`)
         player?.pause()
         resetPlayer()
-        cleanupOldSessions(currentSessionId: currentSessionId)
         NowPlayingInfo.shared.reset()
     }
+
+    /// The app's player while a session is loaded (PlayerConnector acts on it for the core)
+    public static var current: AudioPlayer? { player }
     
     public static var paused: Bool {
         get {
@@ -44,7 +45,7 @@ class PlayerHandler {
             if paused {
                 self.player?.pause()
             } else {
-                self.player?.play(allowSeekBack: true)
+                self.player?.play()
             }
         }
     }
@@ -140,25 +141,6 @@ class PlayerHandler {
     }
     
     // MARK: - Helper logic
-    
-    private static func cleanupOldSessions(currentSessionId: String?) {
-        do {
-            let realm = try Realm()
-            let oldSessions = realm.objects(PlaybackSession.self) .where({
-                $0.isActiveSession == true && $0.serverConnectionConfigId == Store.serverConfig?.id
-            })
-            try realm.write {
-                for s in oldSessions {
-                    if s.id != currentSessionId {
-                        s.isActiveSession = false
-                    }
-                }
-            }
-        } catch {
-            debugPrint("Failed to cleanup sessions")
-            debugPrint(error)
-        }
-    }
     
     private static func resetPlayer() {
         player?.destroy()

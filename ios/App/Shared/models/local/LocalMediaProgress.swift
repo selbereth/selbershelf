@@ -6,27 +6,26 @@
 //
 
 import Foundation
-import RealmSwift
 
 class LocalMediaProgress: Object, Codable {
-    @Persisted(primaryKey: true) var id: String = ""
-    @Persisted(indexed: true) var localLibraryItemId: String = ""
-    @Persisted(indexed: true) var localEpisodeId: String?
-    @Persisted var duration: Double = 0
-    @Persisted var progress: Double = 0
-    @Persisted var currentTime: Double = 0
-    @Persisted var isFinished: Bool = false
-    @Persisted var ebookLocation: String?
-    @Persisted var ebookProgress: Double?
-    @Persisted var lastUpdate: Double = 0
-    @Persisted var startedAt: Double = 0
-    @Persisted var finishedAt: Double?
+    var id: String = ""
+    var localLibraryItemId: String = ""
+    var localEpisodeId: String?
+    var duration: Double = 0
+    var progress: Double = 0
+    var currentTime: Double = 0
+    var isFinished: Bool = false
+    var ebookLocation: String?
+    var ebookProgress: Double?
+    var lastUpdate: Double = 0
+    var startedAt: Double = 0
+    var finishedAt: Double?
     // For local lib items from server to support server sync
-    @Persisted var serverConnectionConfigId: String?
-    @Persisted var serverAddress: String?
-    @Persisted var serverUserId: String?
-    @Persisted(indexed: true) var libraryItemId: String?
-    @Persisted(indexed: true) var episodeId: String?
+    var serverConnectionConfigId: String?
+    var serverAddress: String?
+    var serverUserId: String?
+    var libraryItemId: String?
+    var episodeId: String?
 
     var progressPercent: Int { Int(self.progress * 100) }
     
@@ -130,7 +129,7 @@ extension LocalMediaProgress {
     }
     
     func updateIsFinished(_ finished: Bool) throws {
-        try self.realm?.write {
+        try self.update {
             if self.isFinished != finished {
                 self.progress = finished ? 1.0 : 0.0
             }
@@ -149,18 +148,10 @@ extension LocalMediaProgress {
         }
     }
     
-    func updateFromPlaybackSession(_ playbackSession: PlaybackSession) throws {
-        try self.realm?.write {
-            self.currentTime = playbackSession.currentTime
-            self.progress = playbackSession.progress
-            self.lastUpdate = Date().timeIntervalSince1970 * 1000
-            self.isFinished = playbackSession.progress >= 0.99
-            self.finishedAt = self.isFinished ? self.lastUpdate : nil
-        }
-    }
-    
+    // The progress of a playing session (and its finished rule) is saved by the JS core: saver.js with dbRules.applyPlaybackSession.
+
     func updateFromServerMediaProgress(_ serverMediaProgress: MediaProgress) throws {
-        try self.realm?.write {
+        try self.update {
             self.isFinished = serverMediaProgress.isFinished
             self.ebookLocation = serverMediaProgress.ebookLocation
             self.ebookProgress = serverMediaProgress.ebookProgress
@@ -174,7 +165,7 @@ extension LocalMediaProgress {
     }
     
     func updateEbookProgress(ebookLocation:String, ebookProgress:Double) throws {
-        try self.realm?.write {
+        try self.update {
             self.ebookLocation = ebookLocation
             self.ebookProgress = ebookProgress
             self.lastUpdate = Date().timeIntervalSince1970 * 1000
@@ -194,25 +185,13 @@ extension LocalMediaProgress {
     static func fetchOrCreateLocalMediaProgress(localMediaProgressId: String?, localLibraryItemId: String?, localEpisodeId: String?) throws -> LocalMediaProgress? {
         let localMediaProgressId = localMediaProgressId != nil ? localMediaProgressId : LocalMediaProgress.getLocalMediaProgressId(localLibraryItemId: localLibraryItemId, localEpisodeId: localEpisodeId)
         
-        let realm = try Realm()
-        return try realm.write { () -> LocalMediaProgress? in
-            if let localMediaProgressId = localMediaProgressId {
-                // Check if it existing in the database, if not, we need to create it
-                if let progress = Database.shared.getLocalMediaProgress(localMediaProgressId: localMediaProgressId) {
-                    return progress
-                }
-            }
-            
-            if let localLibraryItemId = localLibraryItemId {
-                guard let localLibraryItem = Database.shared.getLocalLibraryItem(localLibraryItemId: localLibraryItemId) else { return nil }
-                let episode = localLibraryItem.getPodcastEpisode(episodeId: localEpisodeId)
-                let progress = LocalMediaProgress(localLibraryItem: localLibraryItem, episode: episode)
-                realm.add(progress)
-                return progress
-            } else {
-                return nil
-            }
-        }
+        // Found in the store, or created for the local item and saved
+        if let id = localMediaProgressId, let progress = Database.shared.getLocalMediaProgress(localMediaProgressId: id) { return progress }
+        guard let localLibraryItemId = localLibraryItemId,
+              let localLibraryItem = Database.shared.getLocalLibraryItem(localLibraryItemId: localLibraryItemId) else { return nil }
+        let progress = LocalMediaProgress(localLibraryItem: localLibraryItem, episode: localLibraryItem.getPodcastEpisode(episodeId: localEpisodeId))
+        try progress.save()
+        return progress
     }
 }
 

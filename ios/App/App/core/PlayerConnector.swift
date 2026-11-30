@@ -2,9 +2,13 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 
-/// `player.*` on AVPlayer (iOS counterpart of android/.../core/PlayerConnector.kt). Facts and commands only: the core decides
-/// what a change means (the saver, the sleep timer). Events up: `player state {reason, sessionId, playing, positionSec, rate, error}`
-/// with reason playing, paused, seeked, ended, rate, closed; `session opened {session}`. All AVPlayer work is on the main queue.
+/// `player.*` (iOS counterpart of android/.../core/PlayerConnector.kt). Facts and commands only: the core decides what a change
+/// means (the saver, the resume rewind, the sleep timer). Events up: `player state {reason, sessionId, playing, positionSec, rate,
+/// error, atMs}` with reason playing, paused, seeked, ended, rate, closed; `session opened {session}`. All player work is on the main queue.
+///
+/// Two players: the app's own (PlayerHandler/AudioPlayer, what the UI plays through, which reports with AppPlayerReport) and this
+/// connector's AVPlayer (loadLocal/loadSession, used by the core and the DEBUG probes). While the app's player has a session, the
+/// commands and reads below act on it; otherwise on this connector's AVPlayer. Loading one stops the other.
 /// loadSession plays the first track of a server session (multi-track books: first track only, for now).
 final class PlayerConnector: CoreConnector {
     static let shared = PlayerConnector()
@@ -27,7 +31,14 @@ final class PlayerConnector: CoreConnector {
         DispatchQueue.main.async { self.dispatch(method, args, reply) }
     }
 
+    /// The calls that act on the app's player while it has a session
+    private static let appMethods: Set<String> = ["release", "getPosition", "getState", "play", "playService", "pause", "pauseService",
+                                                  "playPause", "setVolume", "jump", "seekBackward", "seekTo", "setSpeed"]
+
     private func dispatch(_ method: String, _ args: [String: Any], _ reply: @escaping (Bool, String) -> Void) {
+        if let app = PlayerHandler.current, PlayerConnector.appMethods.contains(method) {
+            return dispatchApp(app, method, args, reply)
+        }
         switch method {
         case "bind":
             reply(true, CoreHost.json(["live": true]))
@@ -63,6 +74,10 @@ final class PlayerConnector: CoreConnector {
             let ms = (args["ms"] as? NSNumber)?.doubleValue ?? 0
             seek(toSeconds: max(0, currentSeconds() - ms / 1000), reason: "seeked")
             reply(true, CoreHost.json(["live": player != nil]))
+        case "seekTo":
+            let ms = (args["ms"] as? NSNumber)?.doubleValue ?? 0
+            seek(toSeconds: max(0, ms / 1000), reason: "seeked")
+            reply(true, CoreHost.json(["live": player != nil]))
         case "setSpeed":
             let speed = Float((args["speed"] as? NSNumber)?.doubleValue ?? 1)
             if let p = player {
@@ -73,6 +88,70 @@ final class PlayerConnector: CoreConnector {
         default:
             reply(false, "unknown player.\(method)")
         }
+    }
+
+    // MARK: - The app's player (PlayerHandler / AudioPlayer)
+
+    private func dispatchApp(_ app: AudioPlayer, _ method: String, _ args: [String: Any], _ reply: @escaping (Bool, String) -> Void) {
+        let live = CoreHost.json(["live": true])
+        switch method {
+        case "release":
+            PlayerHandler.stopPlayback()
+            reply(true, "{}")
+        case "getPosition":
+            reply(true, CoreHost.json(appSnapshot(app, withSession: false)))
+        case "getState":
+            reply(true, CoreHost.json(appSnapshot(app, withSession: true)))
+        case "play", "playService":
+            PlayerHandler.paused = false
+            reply(true, live)
+        case "pause", "pauseService":
+            PlayerHandler.paused = true
+            reply(true, live)
+        case "playPause":
+            PlayerHandler.paused = !PlayerHandler.paused
+            reply(true, live)
+        case "setVolume":
+            app.audioPlayer.volume = Float((args["volume"] as? NSNumber)?.doubleValue ?? 1)
+            reply(true, live)
+        case "jump":
+            let settings = Database.shared.getDeviceSettings()
+            if (args["forward"] as? Bool) ?? false {
+                PlayerHandler.seekForward(amount: Double(settings.jumpForwardTime))
+            } else {
+                PlayerHandler.seekBackward(amount: Double(settings.jumpBackwardsTime))
+            }
+            reply(true, live)
+        case "seekBackward":
+            PlayerHandler.seekBackward(amount: ((args["ms"] as? NSNumber)?.doubleValue ?? 0) / 1000)
+            reply(true, live)
+        case "seekTo":
+            PlayerHandler.seek(amount: max(0, ((args["ms"] as? NSNumber)?.doubleValue ?? 0) / 1000))
+            reply(true, live)
+        case "setSpeed":
+            PlayerHandler.setPlaybackSpeed(speed: Float((args["speed"] as? NSNumber)?.doubleValue ?? 1))
+            reply(true, live)
+        default:
+            reply(false, "unknown player.\(method)")
+        }
+    }
+
+    /// The same facts as snapshot(), read from the app's player. `playing` is what the player last reported (a stop by the system
+    /// is reported as a pause), the position is the book time (track offset plus the time in the track).
+    private func appSnapshot(_ app: AudioPlayer, withSession: Bool) -> [String: Any] {
+        var o: [String: Any] = [
+            "live": true,
+            "playing": app.reportedPlaying,
+            "positionSec": app.getCurrentTime() ?? 0,
+            "rate": Double(app.rateManager.rate),
+            "sessionId": app.getPlaybackSessionId(),
+            "atMs": Int(Date().timeIntervalSince1970 * 1000),
+            "loaded": app.isInitialized(),
+            "idle": false,
+            "lazyPlaying": false
+        ]
+        if withSession { o["session"] = app.getPlaybackSession().map { AppPlayerReport.sessionJson($0) } ?? NSNull() }
+        return o
     }
 
     private func command(_ action: (AVPlayer) -> Void) {
@@ -87,6 +166,7 @@ final class PlayerConnector: CoreConnector {
             return reply(true, CoreHost.json(["ok": false, "reason": "failed"]))
         }
         let rate = Float((args["playbackRate"] as? NSNumber)?.doubleValue ?? 1)
+        if PlayerHandler.current != nil { PlayerHandler.stopPlayback() } // one player at a time
         activateAudioSession()
         release()
         let newItem = AVPlayerItem(url: URL(fileURLWithPath: path))
@@ -118,6 +198,7 @@ final class PlayerConnector: CoreConnector {
         let token = (args["token"] as? String) ?? (session["accessToken"] as? String) ?? ""
         let rate = Float((args["playbackRate"] as? NSNumber)?.doubleValue ?? 1)
         let start = (session["currentTime"] as? NSNumber)?.doubleValue ?? 0
+        if PlayerHandler.current != nil { PlayerHandler.stopPlayback() } // one player at a time
         activateAudioSession()
         release()
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": "Bearer \(token)"]])
@@ -237,15 +318,10 @@ final class PlayerConnector: CoreConnector {
     /// Native fact at the moment of a change (the core decides what it means)
     private func emitState(_ reason: String, error: Bool = false) {
         guard let p = player else { return }
-        let data: [String: Any] = [
-            "reason": reason,
-            "sessionId": sessionId ?? NSNull(),
-            "playing": p.timeControlStatus == .playing,
-            "positionSec": currentSeconds(),
-            "rate": Double(p.rate),
-            "error": error
-        ]
+        let data = AppPlayerReport.stateData(reason, sessionId: sessionId, playing: p.timeControlStatus == .playing,
+                                             positionSec: currentSeconds(), rate: Double(p.rate), error: error)
         NSLog("[player] state %@ playing=%@ pos=%.2f", reason, p.timeControlStatus == .playing ? "true" : "false", currentSeconds())
+        AppPlayerReport.keepAliveIfStopping(reason)
         CoreHost.shared.emit("player", "state", data)
         updateNowPlaying()
     }
@@ -288,6 +364,94 @@ final class PlayerConnector: CoreConnector {
             return .success
         }
     }
+}
+
+/// What the app's player (AudioPlayer, PlayerHandler) tells the core: the same events as PlayerConnector's own player, so the core's
+/// saver (progress, session sync, listening time) and player rules (resume rewind) run for what the UI plays. Facts only.
+enum AppPlayerReport {
+    /// `session opened {session}`: the session JSON in the core's shape (Android's PlaybackSession field names)
+    static func opened(_ session: PlaybackSession) {
+        CoreHost.shared.emit("session", "opened", ["session": sessionJson(session)])
+    }
+
+    /// `player state`, stamped now (atMs) so a core that is still starting measures the pause from when it happened
+    static func state(_ reason: String, sessionId: String, playing: Bool, positionSec: Double, rate: Double, error: Bool = false) {
+        NSLog("[player] app state %@ playing=%@ pos=%.2f", reason, playing ? "true" : "false", positionSec)
+        keepAliveIfStopping(reason)
+        CoreHost.shared.emit("player", "state", stateData(reason, sessionId: sessionId, playing: playing, positionSec: positionSec,
+                                                          rate: rate, error: error))
+    }
+
+    static func stateData(_ reason: String, sessionId: String?, playing: Bool, positionSec: Double, rate: Double, error: Bool = false,
+                          atMs: Int = Int(Date().timeIntervalSince1970 * 1000)) -> [String: Any] {
+        let position: Double = positionSec.isFinite ? positionSec : 0
+        let speed: Double = rate.isFinite ? rate : 1
+        return [
+            "reason": reason,
+            "sessionId": sessionId ?? NSNull(),
+            "playing": playing,
+            "positionSec": position,
+            "rate": speed,
+            "error": error,
+            "atMs": atMs
+        ]
+    }
+
+    /// The iOS session JSON (its Codable, the shape the server and the UI use) plus the two fields the core's rules read:
+    /// localLibraryItemId and localEpisodeId (Android has them as fields; iOS has the local item object and, for a local podcast
+    /// episode, the episode id in episodeId, which is also the local episode's id: LocalLibraryItem.getPlaybackSession).
+    static func sessionJson(_ s: PlaybackSession) -> [String: Any] {
+        var o = (StoreRecords.json(s) as? [String: Any]) ?? [:]
+        o["id"] = s.id
+        o["localLibraryItemId"] = s.localLibraryItem?.id ?? NSNull()
+        o["localEpisodeId"] = (s.isLocal ? s.episodeId : nil) ?? NSNull()
+        return o
+    }
+
+    /// After a pause, an end or a close the app may be suspended within seconds. The core still has to save and send: native keeps
+    /// the process running for a short while (a dumb wake-up, no decision). The core's HTTP calls hold their own (HttpConnector).
+    static func keepAliveIfStopping(_ reason: String) {
+        guard reason == "paused" || reason == "ended" || reason == "closed" else { return }
+        BackgroundGrace.hold("core.player.\(reason)", seconds: 20)
+    }
+}
+
+/// A UIKit background task that ends by itself after `seconds` (or when iOS says time is up). Lets the core finish work that a
+/// player event or an HTTP call started when the app goes to the background. Unverified on a device (simulator: compiles and runs).
+enum BackgroundGrace {
+    static func hold(_ name: String, seconds: Double) {
+        let token = begin(name)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { end(token) }
+    }
+
+    /// Begins a background task; call end(token) when the work is done
+    static func begin(_ name: String) -> BackgroundToken {
+        let token = BackgroundToken()
+        DispatchQueue.main.async {
+            token.id = UIApplication.shared.beginBackgroundTask(withName: name) { end(token) }
+            if token.ended { finish(token) }
+        }
+        return token
+    }
+
+    static func end(_ token: BackgroundToken) {
+        DispatchQueue.main.async {
+            token.ended = true
+            finish(token)
+        }
+    }
+
+    private static func finish(_ token: BackgroundToken) {
+        guard token.id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(token.id)
+        token.id = .invalid
+    }
+}
+
+/// One background task (main queue only)
+final class BackgroundToken {
+    var id: UIBackgroundTaskIdentifier = .invalid
+    var ended = false
 }
 
 /// `sensor`: the shake. Register/unregister are the core's calls; the shake itself comes from MyViewController (motionEnded).

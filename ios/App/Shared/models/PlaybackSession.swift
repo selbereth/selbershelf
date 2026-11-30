@@ -6,32 +6,32 @@
 //
 
 import Foundation
-import RealmSwift
+import UIKit
          
 class PlaybackSession: Object, Codable, Deletable {
-    @Persisted(primaryKey: true) var id: String = ""
-    @Persisted var userId: String?
-    @Persisted var libraryItemId: String?
-    @Persisted var episodeId: String?
-    @Persisted var mediaType: String = ""
-    @Persisted var mediaMetadata: Metadata?
-    @Persisted var chapters = List<Chapter>()
-    @Persisted var displayTitle: String?
-    @Persisted var displayAuthor: String?
-    @Persisted var coverPath: String?
-    @Persisted var duration: Double = 0
-    @Persisted var playMethod: Int = PlayMethod.directplay.rawValue
-    @Persisted var startedAt: Double?
-    @Persisted var updatedAt: Double?
-    @Persisted var timeListening: Double = 0
-    @Persisted var audioTracks = List<AudioTrack>()
-    @Persisted var currentTime: Double = 0
-    @Persisted var libraryItem: LibraryItem?
-    @Persisted var localLibraryItem: LocalLibraryItem?
-    @Persisted var serverConnectionConfigId: String?
-    @Persisted var serverAddress: String?
-    @Persisted var isActiveSession = true
-    @Persisted var serverUpdatedAt: Double = 0
+    var id: String = ""
+    var userId: String?
+    var libraryItemId: String?
+    var episodeId: String?
+    var mediaType: String = ""
+    var mediaMetadata: Metadata?
+    var chapters = List<Chapter>()
+    var displayTitle: String?
+    var displayAuthor: String?
+    var coverPath: String?
+    var duration: Double = 0
+    var playMethod: Int = PlayMethod.directplay.rawValue
+    var startedAt: Double?
+    var updatedAt: Double?
+    var timeListening: Double = 0
+    var audioTracks = List<AudioTrack>()
+    var currentTime: Double = 0
+    var libraryItem: LibraryItem?
+    var localLibraryItem: LocalLibraryItem?
+    var serverConnectionConfigId: String?
+    var serverAddress: String?
+    var isActiveSession = true
+    var serverUpdatedAt: Double = 0
     
     var isLocal: Bool { self.localLibraryItem != nil }
     var mediaPlayer: String { "AVPlayer" }

@@ -6,20 +6,19 @@
 //
 
 import Foundation
-import RealmSwift
 
 class DownloadItem: Object, Codable {
-    @Persisted(primaryKey: true) var id:String?
-    @Persisted(indexed: true) var libraryItemId: String?
-    @Persisted var episodeId: String?
-    @Persisted var userMediaProgress: MediaProgress?
-    @Persisted var serverConnectionConfigId: String?
-    @Persisted var serverAddress: String?
-    @Persisted var serverUserId: String?
-    @Persisted var mediaType: String?
-    @Persisted var itemTitle: String?
-    @Persisted var media: MediaType?
-    @Persisted var downloadItemParts = List<DownloadItemPart>()
+    var id:String?
+    var libraryItemId: String?
+    var episodeId: String?
+    var userMediaProgress: MediaProgress?
+    var serverConnectionConfigId: String?
+    var serverAddress: String?
+    var serverUserId: String?
+    var mediaType: String?
+    var itemTitle: String?
+    var media: MediaType?
+    var downloadItemParts = List<DownloadItemPart>()
     
     private enum CodingKeys : String, CodingKey {
         case id, libraryItemId, episodeId, serverConnectionConfigId, serverAddress, serverUserId, mediaType, itemTitle, downloadItemParts
@@ -89,9 +88,7 @@ extension DownloadItem {
     }
     
     func delete() throws {
-        try self.realm?.write {
-            self.realm?.delete(self.downloadItemParts)
-            self.realm?.delete(self)
-        }
+        guard let id = self.id else { return }
+        try StoreDatabase.shared.deleteDownloadItem(id: id)
     }
 }

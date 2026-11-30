@@ -6,28 +6,27 @@
 //
 
 import Foundation
-import RealmSwift
 
 class Metadata: EmbeddedObject, Codable {
-    @Persisted var title: String = "Unknown"
-    @Persisted var subtitle: String?
-    @Persisted var authors = List<Author>()
-    @Persisted var author: String? // Podcast author
-    @Persisted var narrators = List<String>()
-    @Persisted var genres = List<String>()
-    @Persisted var publishedYear: String?
-    @Persisted var publishedDate: String?
-    @Persisted var publisher: String?
-    @Persisted var desc: String?
-    @Persisted var isbn: String?
-    @Persisted var asin: String?
-    @Persisted var language: String?
-    @Persisted var explicit: Bool = false
-    @Persisted var authorName: String?
-    @Persisted var authorNameLF: String?
-    @Persisted var narratorName: String?
-    @Persisted var seriesName: String?
-    @Persisted var feedUrl: String?
+    var title: String = "Unknown"
+    var subtitle: String?
+    var authors = List<Author>()
+    var author: String? // Podcast author
+    var narrators = List<String>()
+    var genres = List<String>()
+    var publishedYear: String?
+    var publishedDate: String?
+    var publisher: String?
+    var desc: String?
+    var isbn: String?
+    var asin: String?
+    var language: String?
+    var explicit: Bool = false
+    var authorName: String?
+    var authorNameLF: String?
+    var narratorName: String?
+    var seriesName: String?
+    var feedUrl: String?
     
     var authorDisplayName: String { self.authorName ?? self.author ?? "Unknown" }
     

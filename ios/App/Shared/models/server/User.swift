@@ -6,12 +6,11 @@
 //
 
 import Foundation
-import RealmSwift
 
 class User: EmbeddedObject, Codable {
-    @Persisted var id: String = ""
-    @Persisted var username: String = ""
-    @Persisted var mediaProgress = List<MediaProgress>()
+    var id: String = ""
+    var username: String = ""
+    var mediaProgress = List<MediaProgress>()
     
     private enum CodingKeys : String, CodingKey {
         case id, username, mediaProgress

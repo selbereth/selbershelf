@@ -6,22 +6,21 @@
 //
 
 import Foundation
-import RealmSwift
 
 class ServerConnectionConfig: Object {
-    @Persisted(primaryKey: true) var id: String = UUID().uuidString
-    @Persisted(indexed: true) var index: Int = 1
-    @Persisted var name: String = ""
-    @Persisted var address: String = ""
-    @Persisted var version: String = ""
-    @Persisted var userId: String = ""
-    @Persisted var username: String = ""
-    @Persisted var token: String = ""
+    var id: String = UUID().uuidString
+    var index: Int = 1
+    var name: String = ""
+    var address: String = ""
+    var version: String = ""
+    var userId: String = ""
+    var username: String = ""
+    var token: String = ""
 }
 
 class ServerConnectionConfigActiveIndex: Object {
     // This could overflow, but you really would have to try
-    @Persisted(primaryKey: true) var index: Int?
+    var index: Int?
 }
 
 func convertServerConnectionConfigToJSON(config: ServerConnectionConfig) -> Dictionary<String, Any> {
