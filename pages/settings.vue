@@ -180,6 +180,12 @@
       <p class="pl-4">{{ $strings.LabelAutoDeleteIncludePodcasts }}</p>
     </div>
 
+    <!-- iOS: the database file and downloads the app used before the store move (rules in utils/core/modules/oldData.js) -->
+    <template v-if="isiOS">
+      <p class="text-sm text-fg-muted pt-3 pb-3">{{ $strings.LabelOldIosDataHelp }}</p>
+      <ui-btn :loading="checkingOldIosData" color="primary" class="mb-4" @click="deleteOldIosData">{{ $strings.ButtonDeleteOldIosData }}</ui-btn>
+    </template>
+
     <!-- Android Auto settings -->
     <template v-if="!isiOS">
       <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">{{ $strings.HeaderAndroidAutoSettings }}</p>
@@ -225,6 +231,7 @@ import { Dialog } from '@capacitor/dialog'
 import jumpLabelMixin from '@/mixins/jumpLabel'
 import { AUTO_DELETE_DEFAULT_SETTINGS, AUTO_DELETE_DELAY_DAYS } from '@/utils/autoDelete'
 import { AbsDebugLog } from '@/plugins/capacitor'
+import { oldDataPromptFor } from '@/plugins/core.client'
 
 export default {
   mixins: [jumpLabelMixin],
@@ -233,6 +240,7 @@ export default {
       loading: false,
       deviceData: null,
       debugLogs: { enabled: false, days: 0, bytes: 0 },
+      checkingOldIosData: false,
       showMoreMenuDialog: false,
       showSleepTimerLengthModal: false,
       showAutoSleepTimerRewindLengthModal: false,
@@ -535,6 +543,15 @@ export default {
     }
   },
   methods: {
+    async deleteOldIosData() {
+      if (this.checkingOldIosData) return
+      this.checkingOldIosData = true
+      try {
+        await oldDataPromptFor(true)
+      } finally {
+        this.checkingOldIosData = false
+      }
+    },
     sleepTimerLengthModalSelection(value) {
       this.settings.sleepTimerLength = value
       this.saveSettings()
