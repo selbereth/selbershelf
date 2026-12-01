@@ -38,6 +38,9 @@ class TtsController(private val context: Context) {
   companion object {
     private const val RATE_PREFS = "tts_prefs"
 
+    /** The fields of the core's `tts/sentenceDone` event: the sentence that finished, its cfi, and the spine of the next one (null: none) */
+    fun sentenceDoneFields(id: Int, cfi: String?, nextSpine: Int?): Map<String, Any?> = mapOf("id" to id, "cfi" to cfi, "nextSpine" to nextSpine)
+
     /** The saved reading speed, 0 when it was never set. The one place the speed is kept: the web part and the watch both read it. */
     fun savedRate(context: Context): Float = context.getSharedPreferences(RATE_PREFS, Context.MODE_PRIVATE).getFloat("rate", 0f)
 
@@ -257,10 +260,12 @@ class TtsController(private val context: Context) {
       var needMore = false
       var sleepNow = false
       var nextSpine: Int? = null
+      var doneCfi: String? = null
       synchronized(lock) {
         if (!queued.remove(id)) return // flushed/stale
         val idx = indexOfId(id)
         if (idx >= 0) cursor = minOf(idx + 1, store.size)
+        doneCfi = store.getOrNull(idx)?.cfi
         nextSpine = store.getOrNull(cursor)?.spine
         val sleepAt = sleepUntilSpine
         if (sleepAt != null && cursor < store.size && store[cursor].spine >= sleepAt) {
@@ -280,9 +285,11 @@ class TtsController(private val context: Context) {
           needMore = true
         }
       }
-      // Phase 10 (slice B): with coreTts on the core decides the end-of-chapter pause (utils/core/modules/tts.js) from the next spine
-      if (CoreSwitch.coreTts && CoreHost.isReady) {
-        CoreHost.emit("tts", "sentenceDone", JSONObject().put("nextSpine", nextSpine ?: JSONObject.NULL))
+      // The core saves the read-aloud position while the screen is frozen (utils/core/modules/ttsProgress.js: the cfi, for the watch)
+      // and, with coreTts on, decides the end-of-chapter pause from the next spine (utils/core/modules/tts.js). Not gated on coreTts.
+      if (CoreHost.isReady) {
+        val fields = sentenceDoneFields(id, doneCfi, nextSpine)
+        CoreHost.emit("tts", "sentenceDone", JSONObject().put("id", fields["id"]).put("cfi", fields["cfi"] ?: JSONObject.NULL).put("nextSpine", fields["nextSpine"] ?: JSONObject.NULL))
       }
       if (sleepNow) {
         // The next chapter starts: the cursor is already on its first sentence so resuming continues there

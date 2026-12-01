@@ -17,6 +17,7 @@ import { pebbleModule } from './modules/pebble'
 import { downloadsModule } from './modules/downloads'
 import { playerModule } from './modules/player'
 import { ttsModule } from './modules/tts'
+import { ttsProgressModule } from './modules/ttsProgress'
 import { castModule } from './modules/cast'
 import { oldDataModule } from './modules/oldData'
 
@@ -53,6 +54,9 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   // The read-aloud's sleep timer (Phase 10, slice B): switch coreTts. sleep.* calls with target 'tts' are routed to it
   const tts = ttsModule(bridge, { tick, now, log, emitToUi: (event, data) => emitToUi(event, data) })
   tts.start()
+  // Read-aloud progress while the app's screen is frozen (the watch resumes from it): every finished sentence, throttled (ttsProgress.js)
+  const ttsProgress = ttsProgressModule(bridge, { progress, db, now, log })
+  ttsProgress.start()
   const sleep = sleepModule(bridge, { tick, db, now, log, emitToUi: (event, data) => emitToUi(event, data), tts })
   sleep.start()
   // The UI mirror of the device data (Phase 6): reads the switch system.flags {coreUi}, default off
@@ -77,5 +81,5 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     return { ok: true }
   })
 
-  return { bridge, emitToUi, db, api, sync, progress, server, tick, saver, sleep, tts, pebble, player }
+  return { bridge, emitToUi, db, api, sync, progress, server, tick, saver, sleep, tts, ttsProgress, pebble, player }
 }

@@ -8,6 +8,7 @@
  */
 import assert from 'node:assert'
 import session from './ttsSession.js'
+import { AbsTts } from './test-stubs/capacitor.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -113,6 +114,51 @@ await test('reading history: no marks when progress is not kept for the book (no
   session.addHistory('Start', 'epubcfi(/6/4)')
   assert.strictEqual(memory['ebookHistory-li-2'], undefined)
   session.meta = null
+})
+
+await test('the stored snapshot carries the cfi of each sentence on screen, so the watch resumes there', async () => {
+  reset()
+  const snapshots = []
+  AbsTts.saveSnapshot = async (snapshot) => {
+    snapshots.push(snapshot)
+  }
+  session.meta = { keepProgress: true, libraryItem: { id: 'li-1', media: { metadata: { title: 'Book' } } }, localLibraryItem: null, url: 'http://server.test/epub', isLocal: false, serverLibraryItemId: 'li-1', localLibraryItemId: null }
+  session.lastPersistedAt = 0
+  session.applySentence({ id: 30, cfi: 'epubcfi(/6/30)', spine: 0 })
+  session.lastPersistedAt = 0
+  session.applySentence({ id: 31, cfi: 'epubcfi(/6/31)', spine: 0 })
+  await sleep(0)
+  assert.strictEqual(snapshots.length, 2)
+  assert.strictEqual(JSON.parse(snapshots[1].session).cfi, 'epubcfi(/6/31)', 'the session JSON names the newest cfi')
+  assert.strictEqual(JSON.parse(memory.ttsLastSession).cfi, 'epubcfi(/6/31)')
+  session.meta = null
+})
+
+await test('locations still being generated: no ebookProgress is saved (a 0 would wipe the real progress), it is saved once they are ready', async () => {
+  reset()
+  const writes = []
+  session.app = {
+    $db: { updateLocalEbookProgress: async (payload) => (writes.push(payload), { localMediaProgress: null }) },
+    $store: { commit() {} },
+    $nativeHttp: { patch: async () => ({}) }
+  }
+  session.meta = { keepProgress: true, localLibraryItemId: 'local-1', serverLibraryItemId: null }
+  session.currentCfi = 'epubcfi(/6/12)'
+  // epub.js reports a length and percentages from a part of the book while the locations are generated
+  session.book = { locationsDone: false, locations: { length: () => 40, percentageFromCfi: () => 0 } }
+  session.saveProgressNow()
+  await sleep(0)
+  assert.strictEqual(writes.length, 1)
+  assert.strictEqual(writes[0].ebookLocation, 'epubcfi(/6/12)', 'the place is saved')
+  assert.ok(!('ebookProgress' in writes[0]), 'the percentage is left out, not saved as 0')
+
+  session.book = { locationsDone: true, locations: { length: () => 40, percentageFromCfi: () => 0.37 } }
+  session.saveProgressNow()
+  await sleep(0)
+  assert.strictEqual(writes[1].ebookProgress, 0.37)
+  session.book = null
+  session.meta = null
+  session.app = {}
 })
 
 console.log(`ttsSession: ${passed} ok`)

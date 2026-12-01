@@ -3,6 +3,7 @@ package com.audiobookshelf.app.core
 import android.os.Handler
 import android.os.Looper
 import com.audiobookshelf.app.tts.TtsService
+import com.audiobookshelf.app.tts.TtsSnapshot
 import org.json.JSONObject
 
 /**
@@ -24,6 +25,28 @@ class TtsConnector : Connector {
       "armChapterSleep" -> {
         val until = if (args.isNull("untilSpine")) null else args.optLong("untilSpine").coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         main.post { TtsService.instance?.controller?.sleepUntilSpine = until }
+        reply(true, "")
+      }
+      // The session the screen saved for the watch (TtsSnapshot.session), null when none: the core reads the ids from it
+      "getSnapshot" -> {
+        val context = CoreHost.appContext()
+        val session = context?.let { TtsSnapshot.load(it)?.session?.ifEmpty { null } }
+        reply(true, JSONObject().put("session", session ?: JSONObject.NULL).toString())
+      }
+      // The core's read-aloud progress while the screen is frozen (utils/core/modules/ttsProgress.js): the cfi and when it was saved
+      // go into the stored session, so the watch resumes there. Nothing is changed when no snapshot is stored
+      "updateSnapshot" -> {
+        val context = CoreHost.appContext()
+        val cfi = args.optString("cfi", "").ifEmpty { null }
+        val savedAt = args.optLong("savedAt", 0L)
+        val snapshot = context?.let { TtsSnapshot.load(it) }
+        if (context != null && snapshot != null && cfi != null && savedAt > 0L) {
+          val session = runCatching { JSONObject(snapshot.session) }.getOrNull()
+          if (session != null) {
+            session.put("cfi", cfi).put("savedAt", savedAt)
+            TtsSnapshot.save(context, snapshot.copy(session = session.toString(), updatedAt = savedAt))
+          }
+        }
         reply(true, "")
       }
       // A media button while read aloud owns playback (the core decided it is for read aloud: utils/core/modules/player.js)
