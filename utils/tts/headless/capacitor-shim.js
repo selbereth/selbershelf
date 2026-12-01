@@ -42,3 +42,11 @@ export const AbsTts = {
 for (const method of methods) AbsTts[method] = (args) => callNative(method, args)
 
 export const AbsAudioPlayer = {}
+
+/**
+ * The app's core sends ttsSleepTimer to the UI through Capacitor.onCore (plugins/capacitor/AbsCore.js). This WebView has no core
+ * connection, so no core event ever arrives here: ttsSession gets the unsubscribe function it expects and subscribes to nothing.
+ */
+export function onCore() {
+  return () => {}
+}
