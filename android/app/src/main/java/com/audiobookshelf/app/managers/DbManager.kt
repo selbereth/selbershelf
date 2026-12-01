@@ -46,9 +46,9 @@ class DbManager {
       Store.init(ctx)
       isDbInitialized = true
       Thread({ PaperLeftovers.remove(ctx) }, "PaperLeftovers").start()
-      // DeviceManager's class initialisation (Jackson setup, device data read) is slow on a cold start. Run it here, off the
-      // main thread, so that the first main-thread use of DeviceManager does not wait for it.
-      Thread({ DeviceManager.dbManager }, "DeviceManagerWarmup").start()
+      // The first device data read (Jackson) is slow on a cold start. Run it here, off the main thread, so a main-thread use of
+      // DeviceManager.deviceData later does not wait for it. Nothing on the startup path needs it (DeviceManager reads lazily).
+      Thread({ DeviceManager.deviceData }, "DeviceManagerWarmup").start()
       Log.i("DbManager", "Initialized store")
     }
   }
