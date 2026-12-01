@@ -12,7 +12,6 @@ import org.json.JSONObject
 class StoreConnector : Connector {
   override fun call(method: String, args: JSONObject, reply: (Boolean, String) -> Unit) {
     val c = args.getString("collection")
-    PaperMigration.ensure(c) // data that is still in Paper is moved first (waits for it)
     when (method) {
       "get" -> reply(true, JSONObject().put("value", Store.get(c, args.getString("key")) ?: JSONObject.NULL).toString())
       "put" -> { Store.put(c, args.getString("key"), args.getString("value")); reply(true, "") }

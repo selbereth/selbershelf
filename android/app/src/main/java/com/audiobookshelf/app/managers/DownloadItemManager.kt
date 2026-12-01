@@ -112,6 +112,39 @@ class DownloadItemManager(
     notifyQueueChanged()
   }
 
+  /**
+   * Deletes the staging folders (download-staging/<libraryItemId>, app-owned, partial `.part` files only) of items that are no
+   * longer queued: the queue dropped on the move from Paper to the store, a queue cleared as bad, or a crash between the removal
+   * from the queue and the cleanup. Which folders go is the core's rule (downloads.stagingSweep; DownloadQueueRules when the core
+   * does not answer). Runs after the restore; the queue is read again under the lock, so a download added meanwhile keeps its folder.
+   * The book folders the user chose and the finished files are never touched.
+   */
+  fun sweepStaleStaging() {
+    val roots =
+            listOfNotNull(
+                            File(context.filesDir, STAGING_DIR),
+                            context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?.let { File(it, STAGING_DIR) }
+                    )
+                    .distinctBy { it.absolutePath }
+    val dirs = roots.flatMap { root -> root.listFiles()?.filter { it.isDirectory }?.map { it.name } ?: emptyList() }.distinct()
+    if (dirs.isEmpty()) return
+    val queued = synchronized(this) { downloadItemQueue.map { it.libraryItemId } }
+    val remove =
+            (if (CoreSwitch.coreDownload) DownloadCore.stagingSweep(dirs, queued) else null)
+                    ?: DownloadQueueRules.staleStagingDirs(dirs, queued)
+    var removed = 0
+    synchronized(this) {
+      val stillQueued = downloadItemQueue.map { it.libraryItemId }.toSet()
+      remove.filter { it in dirs && it !in stillQueued }.forEach { name ->
+        roots.forEach { root ->
+          val dir = File(root, name)
+          if (dir.isDirectory && dir.parentFile?.absolutePath == root.absolutePath && dir.deleteRecursively()) removed++
+        }
+      }
+    }
+    if (removed > 0) AbsLogger.info(tag, "Removed $removed staging folders of downloads that are no longer queued")
+  }
+
   @Synchronized
   fun addDownloadItem(downloadItem: DownloadItem) {
     val existingItem = downloadItemQueue.find { it.id == downloadItem.id }
@@ -825,5 +858,6 @@ class DownloadItemManager(
     const val PERSIST_INTERVAL_MS = 2_000L
     const val MIN_FREE_SPACE_BYTES = 100L * 1024L * 1024L
     const val UNKNOWN_PART_RESERVATION_BYTES = 100L * 1024L * 1024L
+    const val STAGING_DIR = "download-staging" // AbsDownloader's tempFolderPath
   }
 }

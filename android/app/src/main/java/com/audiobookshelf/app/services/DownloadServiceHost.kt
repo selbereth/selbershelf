@@ -36,6 +36,7 @@ object DownloadServiceHost {
   private val deferredCompletions = Collections.synchronizedList(mutableListOf<JSObject>())
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var restoreJob: Job? = null
+  @Volatile private var queueRestored = false
 
   @Synchronized
   fun ensure(context: Context): DownloadItemManager {
@@ -45,18 +46,32 @@ object DownloadServiceHost {
       manager = DownloadItemManager(FolderScanner(appContext), appContext, ForwardingEmitter)
       restoreJob = scope.launch {
         try {
-          if (DeviceManager.dbManager.ensureValidDownloadQueue()) {
+          val restored = DeviceManager.dbManager.ensureValidDownloadQueue()
+          if (restored) {
             IncompleteDownloadCleanup.cleanupExpired(appContext)
             manager!!.restoreQueue()
           } else {
             AbsLogger.error(TAG, "Skipping invalid download queue because it could not be cleared")
           }
           onRestoreComplete(appContext)
+          queueRestored = restored
         } catch (restoreError: Exception) {
           AbsLogger.error(
                   TAG,
                   "Could not restore download queue (${restoreError.javaClass.simpleName}: ${restoreError.message})"
           )
+        }
+      }
+      // After the restore, so the queue it kept is known; in its own job, so waiting for the core never delays a new download
+      // (enqueue waits for restoreJob only). Not when the saved queue was bad and could not be cleared: its folders may still be
+      // wanted on the next start.
+      val restoring = restoreJob
+      scope.launch {
+        restoring?.join()
+        try {
+          if (queueRestored) manager?.sweepStaleStaging()
+        } catch (sweepError: Exception) {
+          AbsLogger.error(TAG, "Could not remove stale staging folders (${sweepError.message})")
         }
       }
     }

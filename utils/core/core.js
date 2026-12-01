@@ -59,7 +59,7 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   // The Pebble watch logic (Phase 7): runs only when native calls `pebble` / `run` (switch corePebble on)
   const pebble = pebbleModule(bridge, { api, server, db, log })
   // Download decisions (Phase 8, slice 1): pure calls, answered on demand while the switch coreDownload is on in native
-  downloadsModule(bridge)
+  downloadsModule(bridge, { log })
   // Player control (Phase 9, slice 1): the auto-rewind after a pause. start() reads the switch system.flags {corePlayer}, default off
   const player = playerModule(bridge, { db, tick, server, now, log })
   player.start()

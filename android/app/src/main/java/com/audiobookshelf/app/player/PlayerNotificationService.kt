@@ -230,7 +230,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     super.onCreate()
     ctx = this
 
-    // Initialize Paper
+    // Open the store (core-store.db)
     DbManager.initialize(ctx)
 
     // The JS core (hidden web view) lives as long as the process

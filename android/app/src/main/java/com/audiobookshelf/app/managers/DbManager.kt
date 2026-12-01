@@ -2,21 +2,24 @@ package com.audiobookshelf.app.managers
 
 import android.content.Context
 import android.util.Log
-import com.audiobookshelf.app.core.PaperMigration
+import com.audiobookshelf.app.core.CoreSwitch
+import com.audiobookshelf.app.core.DownloadCore
+import com.audiobookshelf.app.core.PaperLeftovers
 import com.audiobookshelf.app.core.Store
 import com.audiobookshelf.app.data.*
 import com.audiobookshelf.app.models.DownloadItem
+import com.audiobookshelf.app.models.DownloadItemJson
 import com.audiobookshelf.app.plugins.AbsLog
 import com.audiobookshelf.app.plugins.AbsLogger
 import com.fasterxml.jackson.core.json.JsonReadFeature
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import io.paperdb.Paper
 
 /**
  * Typed access for the Kotlin that has not moved to the core yet. The data lives in the core's store (JSON, `core/Store.kt`), the
  * same rows the core reads and writes; the schema and every rule (cleanup, defaults, finished/merge rules) are in the core
- * (utils/core/modules/db.js). Nothing here decides anything. The download queue stays in Paper until the downloads move (Phase 8).
+ * (utils/core/modules/db.js). Nothing here decides anything. The download queue is in the same store (collection `downloadItems`):
+ * core-store.db is the only database.
  */
 class DbManager {
   val tag = "DbManager"
@@ -34,20 +37,19 @@ class DbManager {
     const val MEDIA_ITEM_HISTORY = "mediaItemHistory"
     const val PLAYBACK_SESSION = "playbackSession"
     const val LOG = "log"
+    const val DOWNLOAD_ITEMS = "downloadItems"
 
     @Synchronized
     fun initialize(ctx: Context) {
       if (isDbInitialized) return
-      Paper.init(ctx)
       Store.init(ctx)
-      PaperMigration.start()
       isDbInitialized = true
+      Thread({ PaperLeftovers.remove(ctx) }, "PaperLeftovers").start()
       Log.i("DbManager", "Initialized store")
     }
   }
 
   private inline fun <reified T> read(collection: String, key: String): T? {
-    PaperMigration.ensure(collection)
     val json = Store.get(collection, key) ?: return null
     return try {
       mapper.readValue(json, T::class.java)
@@ -58,7 +60,6 @@ class DbManager {
   }
 
   private inline fun <reified T> readAll(collection: String): MutableList<T> {
-    PaperMigration.ensure(collection)
     val out = mutableListOf<T>()
     Store.all(collection).forEach { (key, json) ->
       try {
@@ -71,7 +72,6 @@ class DbManager {
   }
 
   private fun write(collection: String, key: String, value: Any) {
-    PaperMigration.ensure(collection)
     Store.put(collection, key, mapper.writeValueAsString(value))
   }
 
@@ -115,12 +115,10 @@ class DbManager {
   }
 
   fun removeLocalLibraryItem(localLibraryItemId: String) {
-    PaperMigration.ensure(LOCAL_LIBRARY_ITEMS)
     Store.delete(LOCAL_LIBRARY_ITEMS, localLibraryItemId)
   }
 
   fun saveLocalLibraryItems(localLibraryItems: List<LocalLibraryItem>) {
-    PaperMigration.ensure(LOCAL_LIBRARY_ITEMS)
     Store.putAll(LOCAL_LIBRARY_ITEMS, localLibraryItems.map { Pair(it.id, mapper.writeValueAsString(it)) })
   }
 
@@ -141,103 +139,60 @@ class DbManager {
   }
 
   fun removeLocalFolder(folderId: String) {
-    PaperMigration.ensure(LOCAL_FOLDERS)
     getLocalLibraryItemsInFolder(folderId).forEach { Store.delete(LOCAL_LIBRARY_ITEMS, it.id) }
     Store.delete(LOCAL_FOLDERS, folderId)
   }
 
   fun saveDownloadItem(downloadItem: DownloadItem) {
-    Paper.book("downloadItems").write(downloadItem.id, downloadItem)
+    Store.put(DOWNLOAD_ITEMS, downloadItem.id, DownloadItemJson.encode(downloadItem))
   }
 
   fun removeDownloadItem(downloadItemId: String) {
-    Paper.book("downloadItems").delete(downloadItemId)
+    Store.delete(DOWNLOAD_ITEMS, downloadItemId)
   }
 
+  /** A record that cannot be turned back into a DownloadItem cannot be restored: it is removed, with a log line */
   fun getDownloadItems(): List<DownloadItem> {
     val downloadItems: MutableList<DownloadItem> = mutableListOf()
-    Paper.book("downloadItems").allKeys.forEach { downloadItemId ->
-      Paper.book("downloadItems").read<DownloadItem>(downloadItemId)?.let { downloadItems.add(it) }
+    Store.all(DOWNLOAD_ITEMS).forEach { (key, json) ->
+      try {
+        downloadItems.add(DownloadItemJson.decode(json))
+      } catch (e: Exception) {
+        AbsLogger.error(tag, "Dropping unreadable download queue entry $key (${e.message})")
+        Store.delete(DOWNLOAD_ITEMS, key)
+      }
     }
     return downloadItems
   }
 
   /**
-   * Validate persisted download queue entries before restoring them.
+   * Checks the saved download queue before it is restored; one bad entry clears all of it. The rule is the core's
+   * (downloads.js checkQueueRecords, which also clears); DownloadQueueRules is its copy for when the core does not answer.
    *
-   * Queue entries can become incompatible or malformed, for example after an app update. If any
-   * entry cannot be read or fails the checks required for queue restoration, the entire persisted
-   * queue is cleared so startup can continue without restoring invalid data.
-   *
-   * @return true if the queue passes validation or was successfully cleared; false if an invalid
-   * queue could not be cleared
+   * @return true if the queue is valid or was cleared; false if a bad queue could not be cleared (the restore is skipped)
    */
   fun ensureValidDownloadQueue(): Boolean {
-    val downloadBook = Paper.book("downloadItems")
-    val queueIsValid =
+    if (CoreSwitch.coreDownload) DownloadCore.queueCheck()?.let { return it }
+    val check =
             try {
-              downloadBook.allKeys
-                      .map { downloadItemId ->
-                        val item =
-                                downloadBook.read<DownloadItem>(downloadItemId)
-                                        ?: throw IllegalStateException(
-                                                "Download queue entry $downloadItemId could not be read"
-                                        )
-                        if (item.id != downloadItemId) {
-                          throw IllegalStateException(
-                                  "Download queue entry $downloadItemId has a mismatched item ID"
-                          )
-                        }
-                        item
-                      }
-                      .all { item ->
-                        listOf<String?>(item.id, item.libraryItemId, item.localFolder.id).all {
-                          !it.isNullOrBlank()
-                        } &&
-                                item.downloadItemParts.isNotEmpty() &&
-                                item.downloadItemParts.all { part ->
-                                  listOf<String?>(
-                                                  part.id,
-                                                  part.downloadItemId,
-                                                  part.filename,
-                                                  part.destinationPath,
-                                                  part.finalDestinationPath,
-                                                  part.serverPath,
-                                                  part.localFolderId
-                                          )
-                                          .all { !it.isNullOrBlank() } &&
-                                          part.downloadItemId == item.id
-                                }
-                      }
+              DownloadQueueRules.check(Store.all(DOWNLOAD_ITEMS))
             } catch (readError: Exception) {
-              AbsLogger.error(
-                      tag,
-                      "Could not read persisted download queue; clearing queue (${readError.message})"
-              )
-              false
+              DownloadQueueRules.Check(false, readError.message)
             }
-
-    if (queueIsValid) return true
-
-    AbsLogger.error(tag, "Persisted download queue contains invalid data; clearing queue")
+    if (check.valid) return true
+    AbsLogger.error(tag, "Persisted download queue contains invalid data (${check.reason}); clearing queue")
     return try {
-      downloadBook.destroy()
-      val remainingKeys = downloadBook.allKeys
-      if (remainingKeys.isEmpty()) {
+      Store.clear(DOWNLOAD_ITEMS)
+      val remaining = Store.keys(DOWNLOAD_ITEMS).size
+      if (remaining == 0) {
         AbsLogger.info(tag, "Cleared invalid persisted download queue")
         true
       } else {
-        AbsLogger.error(
-                tag,
-                "Invalid persisted download queue still contains ${remainingKeys.size} entries after clearing"
-        )
+        AbsLogger.error(tag, "Invalid persisted download queue still contains $remaining entries after clearing")
         false
       }
     } catch (clearError: Exception) {
-      AbsLogger.error(
-              tag,
-              "Could not clear invalid persisted download queue (${clearError.message})"
-      )
+      AbsLogger.error(tag, "Could not clear invalid persisted download queue (${clearError.message})")
       false
     }
   }
@@ -254,12 +209,10 @@ class DbManager {
     return readAll(LOCAL_MEDIA_PROGRESS)
   }
   fun removeLocalMediaProgress(localMediaProgressId: String) {
-    PaperMigration.ensure(LOCAL_MEDIA_PROGRESS)
     Store.delete(LOCAL_MEDIA_PROGRESS, localMediaProgressId)
   }
 
   fun removeAllLocalMediaProgress() {
-    PaperMigration.ensure(LOCAL_MEDIA_PROGRESS)
     Store.clear(LOCAL_MEDIA_PROGRESS)
   }
 
@@ -274,7 +227,6 @@ class DbManager {
     write(PLAYBACK_SESSION, playbackSession.id, playbackSession)
   }
   fun removePlaybackSession(playbackSessionId: String) {
-    PaperMigration.ensure(PLAYBACK_SESSION)
     Store.delete(PLAYBACK_SESSION, playbackSessionId)
   }
   fun getPlaybackSessions(): List<PlaybackSession> {
@@ -288,7 +240,6 @@ class DbManager {
     return readAll<AbsLog>(LOG).sortedBy { it.timestamp }
   }
   fun removeAllLogs() {
-    PaperMigration.ensure(LOG)
     Store.clear(LOG)
   }
 }
