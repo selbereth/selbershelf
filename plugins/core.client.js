@@ -1,6 +1,9 @@
+import Vue from 'vue'
 import { Capacitor } from '@capacitor/core'
+import { Dialog } from '@capacitor/dialog'
 import { callCore, onCore } from './capacitor/AbsCore'
 import { startUiClient } from './coreUiClient'
+import { runOldDataPrompt } from './oldDataPrompt'
 
 /**
  * The UI is a client of the JS core (Android and iOS). It listens to the core's events and, when the
@@ -13,4 +16,21 @@ export default async function ({ store }) {
   if (platform !== 'android' && platform !== 'ios') return
   const result = await startUiClient({ callCore, onCore, commit: (mutation, payload) => store.commit(mutation, payload) })
   window.__coreUiStart = { helloAttempts: result.helloAttempts, hello: !!result.hello, cleaned: !!result.cleaned, mirror: result.mirror } // read by the iOS DEBUG probe
+  // iOS: the Realm file and download folders the app used before the store move. Asked once (oldDataPrompt.js); Settings can ask again.
+  // Not awaited: the question waits for the user, and the app must not wait for it to start
+  if (platform === 'ios') {
+    window.__oldDataPrompt = oldDataPromptFor(false).catch((e) => console.log('[oldData] prompt failed: ' + e))
+  }
+}
+
+/** The prompt with the app's dialogs and strings (also used by pages/settings.vue) */
+export function oldDataPromptFor(fromSettings) {
+  return runOldDataPrompt({
+    callCore,
+    confirm: async (options) => (await Dialog.confirm(options)).value === true,
+    alert: (options) => Dialog.alert(options),
+    getString: (key, subs) => Vue.prototype.$getString(key, subs),
+    bytesPretty: (bytes) => Vue.prototype.$bytesPretty(bytes),
+    fromSettings
+  })
 }

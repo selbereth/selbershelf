@@ -355,11 +355,86 @@ final class FilesConnector: CoreConnector {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             return reply(true, CoreHost.json(["url": docs.absoluteString, "path": docs.path]))
         }
+        if method == "listDocuments" {
+            // Facts only, for the core's old-data rules (oldData.js): the top level of Documents, each entry with its type, total size,
+            // newest change and what is inside. Off the core's thread: a big folder takes a moment
+            return DispatchQueue.global(qos: .utility).async { reply(true, CoreHost.json(["entries": FilesConnector.listDocuments()])) }
+        }
+        if method == "removeFromDocuments" {
+            // Removes one entry of the top level of Documents, named by the core after the user confirmed. Only a plain name is taken
+            return DispatchQueue.global(qos: .utility).async { reply(true, CoreHost.json(FilesConnector.removeFromDocuments(args["name"] as? String))) }
+        }
         guard method == "exists" else { return reply(false, "unknown files.\(method)") }
         if let path = args["path"] as? String {
             reply(true, CoreHost.json(["exists": FileManager.default.fileExists(atPath: path)]))
         } else {
             reply(true, CoreHost.json(["exists": false]))
+        }
+    }
+
+    static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+    /// `[{name, type: file|dir|link|other, bytes, newestMs, links, others, excludedFromBackup}]`. Symbolic links are never followed:
+    /// a link at the top is reported as `link`, one inside a folder is counted in `links`. `bytes` is the sum of the regular files,
+    /// `newestMs` the newest modification time of the entry and everything inside it.
+    static func listDocuments() -> [[String: Any]] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .contentModificationDateKey, .fileSizeKey, .isExcludedFromBackupKey]
+        let names = (try? fm.contentsOfDirectory(atPath: documents.path)) ?? []
+        return names.sorted().map { name in
+            let url = documents.appendingPathComponent(name)
+            let v = try? url.resourceValues(forKeys: Set(keys))
+            let ms = { (d: Date?) -> Double in (d?.timeIntervalSince1970 ?? 0) * 1000 }
+            var entry: [String: Any] = ["name": name, "excludedFromBackup": v?.isExcludedFromBackup ?? false]
+            var newest = ms(v?.contentModificationDate)
+            if v?.isSymbolicLink == true {
+                entry["type"] = "link"
+                entry["bytes"] = 0
+            } else if v?.isRegularFile == true {
+                entry["type"] = "file"
+                entry["bytes"] = v?.fileSize ?? 0
+            } else if v?.isDirectory == true {
+                entry["type"] = "dir"
+                var bytes = 0, links = 0, others = 0
+                // The enumerator does not descend into a linked folder; every item inside is looked at, hidden ones too
+                if let e = fm.enumerator(at: url, includingPropertiesForKeys: keys, options: []) {
+                    for case let inner as URL in e {
+                        let iv = try? inner.resourceValues(forKeys: Set(keys))
+                        newest = max(newest, ms(iv?.contentModificationDate))
+                        if iv?.isSymbolicLink == true { links += 1 }
+                        else if iv?.isRegularFile == true { bytes += iv?.fileSize ?? 0 }
+                        else if iv?.isDirectory != true { others += 1 }
+                    }
+                }
+                entry["bytes"] = bytes
+                entry["links"] = links
+                entry["others"] = others
+            } else {
+                entry["type"] = "other"
+                entry["bytes"] = 0
+            }
+            entry["newestMs"] = newest
+            return entry
+        }
+    }
+
+    /// `{removed, missing?, error?}`. A name with a path separator, `.` or `..` is refused, so nothing outside Documents' top level is reached.
+    static func removeFromDocuments(_ name: String?) -> [String: Any] {
+        guard let name = name, !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            return ["removed": false, "error": "bad name"]
+        }
+        let url = documents.appendingPathComponent(name)
+        guard url.deletingLastPathComponent().standardizedFileURL.path == documents.standardizedFileURL.path else {
+            return ["removed": false, "error": "outside Documents"]
+        }
+        if (try? FileManager.default.attributesOfItem(atPath: url.path)) == nil {
+            return ["removed": true, "missing": true]
+        }
+        do {
+            try FileManager.default.removeItem(at: url)
+            return ["removed": true]
+        } catch {
+            return ["removed": false, "error": error.localizedDescription]
         }
     }
 }

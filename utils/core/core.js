@@ -18,6 +18,7 @@ import { downloadsModule } from './modules/downloads'
 import { playerModule } from './modules/player'
 import { ttsModule } from './modules/tts'
 import { castModule } from './modules/cast'
+import { oldDataModule } from './modules/oldData'
 
 export function createCore(transport, { log = console.log, now = () => Date.now() } = {}) {
   const bridge = createBridge(transport)
@@ -66,6 +67,9 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   // Cast decisions (Phase 10, slice C1): the player switch and the device volume. start() reads the switch coreCast, default off
   const cast = castModule(bridge, { log })
   cast.start()
+  // The old iOS data (Realm file and download folders left by the store move): decided here, asked by the UI, listed and removed by
+  // native (files.listDocuments, files.removeFromDocuments). On Android the listing is not served, so nothing is ever offered
+  oldDataModule(bridge, { log, now })
 
   // The UI says hello when it opens; the core answers and also sends an event, so both directions can be seen
   bridge.serve('core', 'hello', () => {
