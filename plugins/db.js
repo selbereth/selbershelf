@@ -1,11 +1,12 @@
 import { AbsDatabase } from './capacitor/AbsDatabase'
+import { redactDeviceData } from '../utils/core/modules/dbRules'
 
 class DbService {
   constructor() {}
 
   getDeviceData() {
     return AbsDatabase.getDeviceData().then((data) => {
-      console.log('Loaded device data', JSON.stringify(data))
+      console.log('Loaded device data', JSON.stringify(redactDeviceData(data)))
       return data
     })
   }
