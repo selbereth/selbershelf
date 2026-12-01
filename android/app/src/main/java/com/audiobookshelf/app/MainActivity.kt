@@ -68,6 +68,8 @@ class MainActivity : BridgeActivity() {
     // Update the margins to handle edge-to-edge enforced in SDK 35
     // See: https://developer.android.com/develop/ui/views/layout/edge-to-edge
     val webView: WebView = findViewById(R.id.webview)
+    // Last insets script, re-run after each page load: a new document has no CSS variables set.
+    var lastSafeAreaJs: String? = null
     webView.setOnApplyWindowInsetsListener { v, insets ->
       val (left, top, right, bottom) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val sysInsets = insets.getInsets(WindowInsets.Type.systemBars())
@@ -82,14 +84,10 @@ class MainActivity : BridgeActivity() {
         )
       }
 
-      // Inject as CSS variables
+      // Inject as CSS variables. The script waits for the document root if the page is not ready yet.
       // NOTE: Possibly able to use in the future to support edge-to-edge better.
-       val js = """
-       document.documentElement.style.setProperty('--safe-area-inset-top', '${top}px');
-       document.documentElement.style.setProperty('--safe-area-inset-bottom', '${bottom}px');
-       document.documentElement.style.setProperty('--safe-area-inset-left', '${left}px');
-       document.documentElement.style.setProperty('--safe-area-inset-right', '${right}px');
-      """.trimIndent()
+      val js = SafeAreaInsetScript.build(left, top, right, bottom)
+      lastSafeAreaJs = js
       webView.evaluateJavascript(js, null)
 
       // Set margins
@@ -113,6 +111,10 @@ class MainActivity : BridgeActivity() {
     // crashed renderer is not handled by every web view. Handle it here by reloading the screen, the app process stays alive.
     CoreHost.start(applicationContext)
     bridge.addWebViewListener(object : WebViewListener() {
+      override fun onPageLoaded(view: WebView) {
+        lastSafeAreaJs?.let { view.evaluateJavascript(it, null) }
+      }
+
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
         Log.w(tag, "UI renderer gone (crashed=${detail.didCrash()}), recreating the screen")
         runOnUiThread { recreate() }
