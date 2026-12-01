@@ -5,6 +5,7 @@ import com.audiobookshelf.app.models.DownloadItemPart
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -50,6 +51,23 @@ object DownloadCore {
     val answer = ask("retryOutcome", JSONObject().put("kind", kind).put("count", count)) ?: return null
     if (!answer.has("count") || !answer.has("terminal")) return null
     return RetryAnswer(answer.getInt("count"), answer.getBoolean("terminal"))
+  }
+
+  /**
+   * `downloads.queueCheck`: the core reads the saved queue and clears it when a record is bad. true = valid or cleared (restore
+   * it), false = bad and not cleared (skip the restore), null = no answer.
+   */
+  fun queueCheck(): Boolean? {
+    val answer = ask("queueCheck", JSONObject()) ?: return null
+    if (!answer.has("valid")) return null
+    return answer.getBoolean("valid") || answer.optBoolean("cleared", false)
+  }
+
+  /** `downloads.stagingSweep`: the staging folder names to delete. null when the core did not answer */
+  fun stagingSweep(dirs: List<String>, queued: List<String>): List<String>? {
+    val answer = ask("stagingSweep", JSONObject().put("dirs", JSONArray(dirs)).put("queued", JSONArray(queued))) ?: return null
+    val remove = answer.optJSONArray("remove") ?: return null
+    return (0 until remove.length()).map { remove.getString(it) }
   }
 
   /** `downloads.hasSpace`: null when the core did not answer */

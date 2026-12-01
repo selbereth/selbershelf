@@ -76,7 +76,6 @@ class CoreDebugReceiver : BroadcastReceiver() {
         val method = intent.getStringExtra("method") ?: ""
         CoreSleep.call(method, args) { ok, json -> Log.i("CoreDebug", "sleep.$method ok=$ok $json") }
       }
-      "paperCheck" -> Thread { PaperRoundTripCheck.run(app) }.start()
       "threads" -> Thread.getAllStackTraces().forEach { (t, st) ->
         if (t.name.startsWith("Thread-") || t.name == "main") Log.i("ThreadDump", "${t.name} ${t.state}\n" + st.take(14).joinToString("\n") { "    at $it" })
       }

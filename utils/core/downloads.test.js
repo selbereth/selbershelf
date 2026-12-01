@@ -1,6 +1,8 @@
 import assert from 'assert'
 import { execSync } from 'child_process'
-import { partStep, retryOutcome, hasAvailableSpace, downloadsModule, STALL_TIMEOUT_MS, MAX_RETRIES, MAX_AUTH_RETRIES, MIN_FREE_SPACE_BYTES } from './modules/downloads'
+import { readFileSync } from 'fs'
+import { partStep, retryOutcome, hasAvailableSpace, checkQueueRecords, staleStagingDirs, downloadsModule, STALL_TIMEOUT_MS, MAX_RETRIES, MAX_AUTH_RETRIES, MIN_FREE_SPACE_BYTES } from './modules/downloads'
+import { COLLECTIONS } from './modules/dbRules'
 
 // Every test quotes the Kotlin line it ports. `quote` reads that line from the Kotlin source at master 7a40e510 and checks the
 // needle is on it, so a quoted line that drifts from the source fails the test.
@@ -16,6 +18,40 @@ function quote(line, needle) {
 }
 
 const NOW = 1_000_000_000
+
+// The queue check is ported from DbManager.kt at 2afc6102 (the Paper version, before the queue moved to the store)
+const DB_FILE = 'android/app/src/main/java/com/audiobookshelf/app/managers/DbManager.kt'
+let dbLines = null
+function quoteDb(line, needle) {
+  if (!dbLines) dbLines = execSync(`git show 2afc6102:${DB_FILE}`, { cwd: ROOT, maxBuffer: 1 << 24 }).toString().split('\n')
+  const text = dbLines[line - 1]
+  assert.ok(text !== undefined && text.includes(needle), `${DB_FILE}:${line} does not contain '${needle}': ${text}`)
+}
+// The same cases run against the Kotlin fallback (DownloadQueueRulesTest.kt), so the two rules cannot drift apart
+const CASES = JSON.parse(readFileSync(ROOT + '/utils/core/fixtures/download-queue-cases.json', 'utf8'))
+
+// A store connector in memory, as StoreConnector.kt answers it
+function fakeStore(initial = {}, { failClear = false } = {}) {
+  const rows = new Map(Object.entries(initial).map(([c, items]) => [c, new Map(items.map((i) => [i.key, i.value]))]))
+  const calls = []
+  const bridge = {
+    served: new Map(),
+    serve: (c, m, fn) => bridge.served.set(c + '/' + m, fn),
+    call: async (connector, method, args) => {
+      calls.push(connector + '.' + method + ':' + args.collection)
+      assert.strictEqual(connector, 'store')
+      const col = rows.get(args.collection) || new Map()
+      if (method === 'list') return { items: [...col].map(([key, value]) => ({ key, value })) }
+      if (method === 'clear') {
+        if (failClear) throw new Error('disk full')
+        rows.delete(args.collection)
+        return {}
+      }
+      throw new Error('unexpected store.' + method)
+    }
+  }
+  return { bridge, rows, calls }
+}
 
 const tests = {
   'constants match the Kotlin': () => {
@@ -90,11 +126,70 @@ const tests = {
     assert.strictEqual(hasAvailableSpace({ availableBytes: 7 * GiB, totalBytes: 128 * GiB }).ok, true)
   },
 
-  'module serves the three calls on the downloads connector': () => {
+  'checkQueueRecords quotes the Kotlin rule it ports': () => {
+    quoteDb(175, 'fun ensureValidDownloadQueue(): Boolean {')
+    quoteDb(184, '"Download queue entry $downloadItemId could not be read"')
+    quoteDb(186, 'if (item.id != downloadItemId) {')
+    quoteDb(194, 'listOf<String?>(item.id, item.libraryItemId, item.localFolder.id).all {')
+    quoteDb(197, 'item.downloadItemParts.isNotEmpty() &&')
+    quoteDb(206, 'part.localFolderId')
+    quoteDb(209, 'part.downloadItemId == item.id')
+  },
+
+  'checkQueueRecords: every shared case': () => {
+    assert.ok(CASES.queue.length >= 10)
+    for (const c of CASES.queue) assert.strictEqual(checkQueueRecords(c.records).valid, c.valid, c.name)
+  },
+
+  'staleStagingDirs: every shared case': () => {
+    for (const c of CASES.staging) assert.deepStrictEqual(staleStagingDirs(c).remove, c.remove, c.name)
+  },
+
+  'queueCheck: a good queue is left alone': async () => {
+    const good = CASES.queue.find((c) => c.name === 'two good items').records
+    const { bridge, rows, calls } = fakeStore({ downloadItems: good })
+    downloadsModule(bridge, { log: () => {} })
+    assert.deepStrictEqual(await bridge.served.get('downloads/queueCheck')({}), { valid: true, count: 2, cleared: false })
+    assert.strictEqual(rows.get('downloadItems').size, 2)
+    assert.deepStrictEqual(calls, ['store.list:downloadItems'])
+    assert.strictEqual(COLLECTIONS.downloadItems, 'downloadItems') // the name DbManager.DOWNLOAD_ITEMS writes
+  },
+
+  'queueCheck: one bad record clears the whole queue and nothing else': async () => {
+    const bad = CASES.queue.find((c) => c.name === 'one bad item makes the whole queue bad').records
+    const { bridge, rows } = fakeStore({ downloadItems: bad, localLibraryItems: [{ key: 'l1', value: '{}' }] })
+    downloadsModule(bridge, { log: () => {} })
+    const r = await bridge.served.get('downloads/queueCheck')({})
+    assert.strictEqual(r.valid, false)
+    assert.strictEqual(r.cleared, true)
+    assert.strictEqual(r.count, 2)
+    assert.match(r.reason, /dl-2/)
+    assert.strictEqual(rows.has('downloadItems'), false)
+    assert.strictEqual(rows.get('localLibraryItems').size, 1) // the downloaded books are not touched
+  },
+
+  'queueCheck: a clear that fails says so (native then skips the restore)': async () => {
+    const bad = CASES.queue.find((c) => c.name === 'unreadable JSON').records
+    const { bridge, rows } = fakeStore({ downloadItems: bad }, { failClear: true })
+    downloadsModule(bridge, { log: () => {} })
+    const r = await bridge.served.get('downloads/queueCheck')({})
+    assert.strictEqual(r.valid, false)
+    assert.strictEqual(r.cleared, false)
+    assert.strictEqual(rows.get('downloadItems').size, 2)
+  },
+
+  'queueCheck: an empty store (first start after the move from Paper) is a valid empty queue': async () => {
+    const { bridge } = fakeStore({})
+    downloadsModule(bridge, { log: () => {} })
+    assert.deepStrictEqual(await bridge.served.get('downloads/queueCheck')({}), { valid: true, count: 0, cleared: false })
+  },
+
+  'module serves the calls on the downloads connector': () => {
     const served = new Map()
     const bridge = { serve: (c, m, fn) => served.set(c + '/' + m, fn) }
     downloadsModule(bridge)
-    assert.deepStrictEqual([...served.keys()].sort(), ['downloads/hasSpace', 'downloads/partStep', 'downloads/retryOutcome'])
+    assert.deepStrictEqual([...served.keys()].sort(), ['downloads/hasSpace', 'downloads/partStep', 'downloads/queueCheck', 'downloads/retryOutcome', 'downloads/stagingSweep'])
+    assert.deepStrictEqual(served.get('downloads/stagingSweep')({ dirs: ['a', 'b'], queued: ['b'] }), { remove: ['a'] })
     assert.deepStrictEqual(served.get('downloads/retryOutcome')({ kind: 'auth', count: 2 }), { count: 3, terminal: true, max: 2 })
     assert.strictEqual(served.get('downloads/hasSpace')({ availableBytes: 0, totalBytes: 1 }).ok, false)
   }

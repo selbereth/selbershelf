@@ -131,9 +131,6 @@ dependencies {
   // Glide for images
   implementation "com.github.bumptech.glide:glide:$glide_version"
 
-  // Paper NoSQL Db
-  implementation 'io.github.pilgr:paperdb:2.7.2'
-
   // Simple Storage
   implementation "com.anggrayudi:storage:1.5.6"
 

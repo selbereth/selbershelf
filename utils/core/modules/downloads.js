@@ -12,9 +12,17 @@
  *   downloads.retryOutcome {kind: transfer | auth, count}  -> {count, terminal, max}
  *   downloads.hasSpace {availableBytes, totalBytes}        -> {ok}
  *
+ *   downloads.queueCheck {}                                -> {valid, count, cleared, reason?}
+ *       reads the saved queue (store collection `downloadItems`) and clears all of it when one record is bad
+ *   downloads.stagingSweep {dirs, queued}                  -> {remove}
+ *       the staging folders (named by library item id) that no queued item owns, to be deleted by native
+ *
+ * The queue itself is saved by Kotlin (DbManager, the same store rows), whatever the switch: one database (core-store.db).
+ *
  * Not in this slice (see the vault questions note): the queue slots (checkUpdateDownloadQueue), the reservation maths
- * (tryReserve), the item finished check, the queue persistence, the completed-part finalization and the SAF copy.
+ * (tryReserve), the item finished check, the restore rules (restoreQueue), the completed-part finalization and the SAF copy.
  */
+import { COLLECTIONS } from './dbRules'
 
 export const STALL_TIMEOUT_MS = 60000 // DownloadItemManager.kt:787 STALL_TIMEOUT_MS = 60_000L
 export const MAX_RETRIES = 5 // DownloadItemManager.kt:788 MAX_RETRIES = 5
@@ -63,10 +71,73 @@ export function hasAvailableSpace({ availableBytes, totalBytes }) {
   return { ok: availableBytes >= headroom }
 }
 
-export function downloadsModule(bridge) {
+const filled = (v) => typeof v === 'string' && v.trim() !== '' // Kotlin `!it.isNullOrBlank()`
+
+// The part fields restoreQueue needs (DbManager.kt:199-207 on 2afc6102, the listOf in ensureValidDownloadQueue)
+const PART_FIELDS = ['id', 'downloadItemId', 'filename', 'destinationPath', 'finalDestinationPath', 'serverPath', 'localFolderId']
+
+/**
+ * Whether the saved download queue can be restored (DbManager.kt:175-215 ensureValidDownloadQueue on 2afc6102, the Paper
+ * version). records = [{key, value}] as the store lists them (value is the JSON string). One bad record makes the whole queue
+ * invalid, as in Kotlin: the caller clears all of it, so a half-restored queue never runs.
+ */
+export function checkQueueRecords(records) {
+  for (const { key, value } of records || []) {
+    let item
+    try {
+      item = JSON.parse(value)
+    } catch (e) {
+      return { valid: false, reason: `entry ${key} could not be read` } // :182-185 read() ?: throw
+    }
+    if (!item || typeof item !== 'object') return { valid: false, reason: `entry ${key} could not be read` }
+    if (item.id !== key) return { valid: false, reason: `entry ${key} has a mismatched item ID` } // :186-190
+    // :194-196 id, libraryItemId and localFolder.id filled
+    if (![item.id, item.libraryItemId, item.localFolder && item.localFolder.id].every(filled)) return { valid: false, reason: `entry ${key} is incomplete` }
+    const parts = item.downloadItemParts
+    if (!Array.isArray(parts) || parts.length === 0) return { valid: false, reason: `entry ${key} has no parts` } // :197
+    for (const part of parts) {
+      // :199-209 every part field filled and the part belongs to the item
+      if (!part || typeof part !== 'object' || !PART_FIELDS.every((f) => filled(part[f])) || part.downloadItemId !== item.id) {
+        return { valid: false, reason: `entry ${key} has a bad part` }
+      }
+    }
+  }
+  return { valid: true }
+}
+
+/**
+ * The staging folders to delete: those of no queued item. A queue lost on the upgrade from Paper (the old queue is not moved), or
+ * cleared because it was bad, leaves its partial `.part` files in download-staging/<libraryItemId>; nothing else would ever remove
+ * them. dirs = folder names found by native, queued = the libraryItemId of every queued item. Only names native gave are returned.
+ */
+export function staleStagingDirs({ dirs, queued }) {
+  const keep = new Set((queued || []).filter(filled))
+  return { remove: (dirs || []).filter((d) => filled(d) && d !== '.' && d !== '..' && !d.includes('/') && !keep.has(d)) }
+}
+
+export function downloadsModule(bridge, { log = console.log } = {}) {
   const serve = (method, fn) => bridge.serve('downloads', method, (args) => fn(args || {}))
   serve('partStep', (a) => partStep(a))
   serve('retryOutcome', (a) => retryOutcome(a))
   serve('hasSpace', (a) => hasAvailableSpace(a))
-  return { partStep, retryOutcome, hasAvailableSpace }
+
+  async function queueCheck() {
+    const collection = COLLECTIONS.downloadItems
+    const r = await bridge.call('store', 'list', { collection })
+    const records = (r && r.items) || []
+    const check = checkQueueRecords(records)
+    if (check.valid) return { valid: true, count: records.length, cleared: false }
+    log('downloads: saved queue is bad (' + check.reason + '), clearing ' + records.length + ' entries')
+    try {
+      await bridge.call('store', 'clear', { collection })
+    } catch (e) {
+      return { valid: false, count: records.length, cleared: false, reason: check.reason + '; clear failed: ' + e.message }
+    }
+    const after = await bridge.call('store', 'list', { collection })
+    const left = ((after && after.items) || []).length
+    return { valid: false, count: records.length, cleared: left === 0, reason: check.reason }
+  }
+  serve('queueCheck', () => queueCheck())
+  serve('stagingSweep', (a) => staleStagingDirs(a))
+  return { partStep, retryOutcome, hasAvailableSpace, checkQueueRecords, staleStagingDirs, queueCheck }
 }

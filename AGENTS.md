@@ -78,7 +78,7 @@ without asking them to reproduce it or to press Share. Do not guess from a live 
 - **How to find the moment:** the user says roughly when they opened the app. Look at the lifecycle lines first, then read that window:
   `awk '$2>="15:39:40" && $2<="15:42:00"' today.log | grep -v -E "ImeTracker|CoreBack|InsetsController" | cut -c1-260`.
   Count repeats with `grep -c`, and read the process ids to see if the process restarted.
-- **Not this:** `AbsLogger` (the Paper `log` book in `files/log/*.pt`, "Logs" screen in the app) is a separate, small log of downloads and
+- **Not this:** `AbsLogger` (the `log` collection of `core-store.db`, "Logs" screen in the app) is a separate, small log of downloads and
   syncs. It does not hold the console or the player/read-aloud events, so it usually shows nothing for a UI problem.
 - The Share button builds a zip of the same files in `cache/debug-logs/` (readable with `run-as <package>` on debug builds). It is
   not needed when you can read the folder above.

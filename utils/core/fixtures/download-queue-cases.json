@@ -1,0 +1,194 @@
+{
+  "_comment": "Shared by utils/core/downloads.test.js (JS rule) and android/app/src/test/.../DownloadQueueRulesTest.kt (Kotlin fallback), so the two cannot drift.",
+  "queue": [
+    {
+      "name": "empty queue is valid",
+      "records": [],
+      "valid": true
+    },
+    {
+      "name": "one good item",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "two good items",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        },
+        {
+          "key": "dl-2",
+          "value": "{\"id\":\"dl-2\",\"libraryItemId\":\"li-2\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p2\",\"downloadItemId\":\"dl-2\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "unreadable JSON",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        },
+        {
+          "key": "dl-2",
+          "value": "{not json"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "JSON null",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "null"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "key and id differ",
+      "records": [
+        {
+          "key": "dl-9",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "blank libraryItemId",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"  \",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "missing localFolder",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":null,\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "no parts",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "part without destinationPath",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "part without serverPath",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":null,\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "part of another item",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false},{\"id\":\"p2\",\"downloadItemId\":\"dl-2\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "one bad item makes the whole queue bad",
+      "records": [
+        {
+          "key": "dl-1",
+          "value": "{\"id\":\"dl-1\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[{\"id\":\"p1\",\"downloadItemId\":\"dl-1\",\"filename\":\"track1.mp3\",\"destinationPath\":\"/data/user/0/pkg/files/download-staging/li-1/track1.mp3.part\",\"finalDestinationPath\":\"/data/user/0/pkg/files/downloads/li-1/track1.mp3\",\"serverPath\":\"/api/items/li-1/file/1\",\"localFolderId\":\"internal-downloads\",\"completed\":false,\"moved\":false,\"failed\":false}]}"
+        },
+        {
+          "key": "dl-2",
+          "value": "{\"id\":\"dl-2\",\"libraryItemId\":\"li-1\",\"localFolder\":{\"id\":\"internal-downloads\",\"name\":\"Internal\",\"contentUrl\":\"internal\"},\"itemTitle\":\"Stand-in book\",\"downloadItemParts\":[]}"
+        }
+      ],
+      "valid": false
+    }
+  ],
+  "staging": [
+    {
+      "name": "nothing queued: every folder goes",
+      "dirs": [
+        "li-1",
+        "li-2"
+      ],
+      "queued": [],
+      "remove": [
+        "li-1",
+        "li-2"
+      ]
+    },
+    {
+      "name": "a queued item keeps its folder",
+      "dirs": [
+        "li-1",
+        "li-2"
+      ],
+      "queued": [
+        "li-2"
+      ],
+      "remove": [
+        "li-1"
+      ]
+    },
+    {
+      "name": "all queued: nothing goes",
+      "dirs": [
+        "li-1"
+      ],
+      "queued": [
+        "li-1",
+        "li-3"
+      ],
+      "remove": []
+    },
+    {
+      "name": "odd names are never returned",
+      "dirs": [
+        ".",
+        "..",
+        "",
+        "a/b",
+        "li-1"
+      ],
+      "queued": [],
+      "remove": [
+        "li-1"
+      ]
+    }
+  ]
+}
