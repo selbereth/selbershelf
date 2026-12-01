@@ -29,7 +29,15 @@ object DeviceManager {
   const val tag = "DeviceManager"
 
   val dbManager: DbManager = DbManager()
-  var deviceData: DeviceData = dbManager.getDeviceData()
+
+  // Read on first use, not when this object is created. The first read costs seconds on a cold start (Jackson's first
+  // deserialisation of the device data), and the object is first touched on the main thread (PlayerNotificationService.onCreate
+  // -> initializeWidgetUpdater), which froze the UI and the JS core's start until the read finished. DbManager.initialize warms it
+  // on a background thread.
+  @Volatile private var loadedDeviceData: DeviceData? = null
+  var deviceData: DeviceData
+    get() = loadedDeviceData ?: synchronized(this) { loadedDeviceData ?: dbManager.getDeviceData().also { loadedDeviceData = it } }
+    set(value) = synchronized(this) { loadedDeviceData = value }
   var serverConnectionConfig: ServerConnectionConfig? = null
 
   val serverConnectionConfigId get() = serverConnectionConfig?.id ?: ""
