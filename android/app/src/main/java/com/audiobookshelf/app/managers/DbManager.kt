@@ -6,6 +6,7 @@ import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.core.DownloadCore
 import com.audiobookshelf.app.core.PaperLeftovers
 import com.audiobookshelf.app.core.Store
+import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.data.*
 import com.audiobookshelf.app.models.DownloadItem
 import com.audiobookshelf.app.models.DownloadItemJson
@@ -45,6 +46,9 @@ class DbManager {
       Store.init(ctx)
       isDbInitialized = true
       Thread({ PaperLeftovers.remove(ctx) }, "PaperLeftovers").start()
+      // DeviceManager's class initialisation (Jackson setup, device data read) is slow on a cold start. Run it here, off the
+      // main thread, so that the first main-thread use of DeviceManager does not wait for it.
+      Thread({ DeviceManager.dbManager }, "DeviceManagerWarmup").start()
       Log.i("DbManager", "Initialized store")
     }
   }

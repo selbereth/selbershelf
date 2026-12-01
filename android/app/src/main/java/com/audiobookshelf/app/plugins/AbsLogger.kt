@@ -10,6 +10,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.util.UUID
+import java.util.concurrent.Executors
 
 data class AbsLog(
   var id:String,
@@ -23,7 +24,8 @@ data class AbsLogList(val value:List<AbsLog>)
 
 @CapacitorPlugin(name = "AbsLogger")
 class AbsLogger : Plugin() {
-  private var jacksonMapper = jacksonObjectMapper().enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
+  // Lazy: building the Jackson mapper is slow on a cold start, so it must not run on the main thread in the plugin constructor
+  private val jacksonMapper by lazy { jacksonObjectMapper().enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature()) }
 
   override fun load() {
     onLogEmitter = { log:AbsLog ->
@@ -35,10 +37,24 @@ class AbsLogger : Plugin() {
   companion object {
     var onLogEmitter:((log:AbsLog) -> Unit)? = null
 
+    /**
+     * Every log-database access runs on this one background thread, in order. The first touch of DeviceManager (its class
+     * initialisation builds Jackson and reads the device data) can take seconds on a cold start, so it must never block the
+     * main thread, which logs from plugin load(). A single thread keeps saves, reads and clears in call order.
+     */
+    private val dbExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "AbsLoggerDb").apply { isDaemon = true } }
+
     fun log(level:String, tag:String, message:String) {
       val absLog = AbsLog(id = UUID.randomUUID().toString(), tag, level, message, timestamp = System.currentTimeMillis())
-      DeviceManager.dbManager.saveLog(absLog)
-      onLogEmitter?.let { it(absLog) }
+      val emit = onLogEmitter
+      dbExecutor.execute {
+        try {
+          DeviceManager.dbManager.saveLog(absLog)
+        } catch (e: Exception) {
+          Log.e("AbsLogger", "Could not save log entry (${e.message})")
+        }
+        emit?.invoke(absLog)
+      }
     }
     fun info(tag:String, message:String) {
       Log.i("AbsLogger", message)
@@ -68,13 +84,25 @@ class AbsLogger : Plugin() {
 
   @PluginMethod
   fun getAllLogs(call: PluginCall) {
-    val absLogs = DeviceManager.dbManager.getAllLogs()
-    call.resolve(JSObject(jacksonMapper.writeValueAsString(AbsLogList(absLogs))))
+    dbExecutor.execute {
+      try {
+        val absLogs = DeviceManager.dbManager.getAllLogs()
+        call.resolve(JSObject(jacksonMapper.writeValueAsString(AbsLogList(absLogs))))
+      } catch (e: Exception) {
+        call.reject("Could not read logs (${e.message})")
+      }
+    }
   }
 
   @PluginMethod
   fun clearLogs(call: PluginCall) {
-    DeviceManager.dbManager.removeAllLogs()
-    call.resolve()
+    dbExecutor.execute {
+      try {
+        DeviceManager.dbManager.removeAllLogs()
+        call.resolve()
+      } catch (e: Exception) {
+        call.reject("Could not clear logs (${e.message})")
+      }
+    }
   }
 }
