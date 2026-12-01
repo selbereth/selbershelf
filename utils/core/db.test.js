@@ -420,6 +420,29 @@ const tests = {
   },
   async 'base64 id matches Android URL_SAFE'() {
     assert.strictEqual(rules.base64Id('a?b>c@d', (s) => Buffer.from(s, 'binary').toString('base64')), 'YT9iPmNAZA==')
+  },
+  async 'device data for logs: tokens are redacted, the input is not changed'() {
+    const data = {
+      lastServerConnectionConfigId: 'c1',
+      deviceSettings: { autoSleepTimer: false },
+      serverConnectionConfigs: [
+        { id: 'c1', address: 'https://abs.example', token: 'access.jwt', refreshToken: 'refresh.jwt', customHeaders: { Authorization: 'Bearer x', 'X-Trace': 'keep' } },
+        { id: 'c2', address: 'https://other.example', token: '', customHeaders: {} }
+      ]
+    }
+    const before = JSON.stringify(data)
+    const r = rules.redactDeviceData(data)
+    const text = JSON.stringify(r)
+    assert.ok(!text.includes('access.jwt') && !text.includes('refresh.jwt') && !text.includes('Bearer x'), 'no secret in the log text')
+    assert.strictEqual(r.serverConnectionConfigs[0].token, '<redacted>')
+    assert.strictEqual(r.serverConnectionConfigs[0].refreshToken, '<redacted>')
+    assert.strictEqual(r.serverConnectionConfigs[0].customHeaders.Authorization, '<redacted>')
+    assert.strictEqual(r.serverConnectionConfigs[0].customHeaders['X-Trace'], 'keep')
+    assert.strictEqual(r.serverConnectionConfigs[0].address, 'https://abs.example')
+    assert.strictEqual(r.serverConnectionConfigs[1].token, '', 'an empty token stays empty')
+    assert.strictEqual(r.deviceSettings.autoSleepTimer, false)
+    assert.strictEqual(JSON.stringify(data), before, 'input untouched')
+    assert.strictEqual(rules.redactDeviceData(null), null)
   }
 }
 

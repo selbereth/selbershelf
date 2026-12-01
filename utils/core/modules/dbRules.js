@@ -372,3 +372,30 @@ export function unpresentLocalItem(item) {
 
 /** The secure-storage key of a connection's access token (iOS keeps it there, never in the store JSON; StoreDatabase.swift TokenKeys) */
 export const accessKey = (configId) => 'access:' + configId
+
+/** Fields of a device data object that hold secrets: never print them (logcat and the web console are readable by anyone with the log) */
+const SECRET_FIELDS = ['token', 'refreshToken', 'accessToken']
+const SECRET_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i
+
+/**
+ * A copy of device data that is safe to log: the tokens of each server connection (and secret custom headers) become '<redacted>'.
+ * Empty values stay empty so the log still shows which fields are set. Never changes its input.
+ */
+export function redactDeviceData(data) {
+  if (!data || typeof data !== 'object') return data
+  const out = { ...data }
+  if (Array.isArray(data.serverConnectionConfigs)) {
+    out.serverConnectionConfigs = data.serverConnectionConfigs.map((c) => {
+      if (!c || typeof c !== 'object') return c
+      const r = { ...c }
+      for (const f of SECRET_FIELDS) if (r[f]) r[f] = '<redacted>'
+      if (r.customHeaders && typeof r.customHeaders === 'object') {
+        r.customHeaders = Object.fromEntries(
+          Object.entries(r.customHeaders).map(([k, v]) => [k, SECRET_HEADER.test(k) && v ? '<redacted>' : v])
+        )
+      }
+      return r
+    })
+  }
+  return out
+}
