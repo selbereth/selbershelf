@@ -443,6 +443,19 @@ const tests = {
     assert.strictEqual(r.deviceSettings.autoSleepTimer, false)
     assert.strictEqual(JSON.stringify(data), before, 'input untouched')
     assert.strictEqual(rules.redactDeviceData(null), null)
+  },
+  async 'one server connection config for logs: tokens redacted, input not changed'() {
+    const cfg = { id: 'c1', address: 'https://abs.example', token: 'access.jwt', refreshToken: 'refresh.jwt', customHeaders: { 'Proxy-Authorization': 'Basic y', 'X-Trace': 'keep' } }
+    const before = JSON.stringify(cfg)
+    const r = rules.redactServerConnectionConfig(cfg)
+    const text = JSON.stringify(r)
+    assert.ok(!text.includes('access.jwt') && !text.includes('refresh.jwt') && !text.includes('Basic y'), 'no secret in the log text')
+    assert.strictEqual(r.id, 'c1')
+    assert.strictEqual(r.address, 'https://abs.example')
+    assert.strictEqual(r.customHeaders['Proxy-Authorization'], '<redacted>')
+    assert.strictEqual(r.customHeaders['X-Trace'], 'keep')
+    assert.strictEqual(JSON.stringify(cfg), before, 'input untouched')
+    assert.strictEqual(rules.redactServerConnectionConfig(undefined), undefined)
   }
 }
 

@@ -378,24 +378,30 @@ const SECRET_FIELDS = ['token', 'refreshToken', 'accessToken']
 const SECRET_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i
 
 /**
- * A copy of device data that is safe to log: the tokens of each server connection (and secret custom headers) become '<redacted>'.
+ * A copy of one server connection config that is safe to log: its tokens (and secret custom headers) become '<redacted>'.
  * Empty values stay empty so the log still shows which fields are set. Never changes its input.
+ */
+export function redactServerConnectionConfig(config) {
+  if (!config || typeof config !== 'object') return config
+  const r = { ...config }
+  for (const f of SECRET_FIELDS) if (r[f]) r[f] = '<redacted>'
+  if (r.customHeaders && typeof r.customHeaders === 'object') {
+    r.customHeaders = Object.fromEntries(
+      Object.entries(r.customHeaders).map(([k, v]) => [k, SECRET_HEADER.test(k) && v ? '<redacted>' : v])
+    )
+  }
+  return r
+}
+
+/**
+ * A copy of device data that is safe to log: the tokens of each server connection (and secret custom headers) become '<redacted>'.
+ * Never changes its input.
  */
 export function redactDeviceData(data) {
   if (!data || typeof data !== 'object') return data
   const out = { ...data }
   if (Array.isArray(data.serverConnectionConfigs)) {
-    out.serverConnectionConfigs = data.serverConnectionConfigs.map((c) => {
-      if (!c || typeof c !== 'object') return c
-      const r = { ...c }
-      for (const f of SECRET_FIELDS) if (r[f]) r[f] = '<redacted>'
-      if (r.customHeaders && typeof r.customHeaders === 'object') {
-        r.customHeaders = Object.fromEntries(
-          Object.entries(r.customHeaders).map(([k, v]) => [k, SECRET_HEADER.test(k) && v ? '<redacted>' : v])
-        )
-      }
-      return r
-    })
+    out.serverConnectionConfigs = data.serverConnectionConfigs.map(redactServerConnectionConfig)
   }
   return out
 }

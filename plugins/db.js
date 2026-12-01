@@ -1,5 +1,5 @@
 import { AbsDatabase } from './capacitor/AbsDatabase'
-import { redactDeviceData } from '../utils/core/modules/dbRules'
+import { redactDeviceData, redactServerConnectionConfig } from '../utils/core/modules/dbRules'
 
 class DbService {
   constructor() {}
@@ -33,7 +33,7 @@ class DbService {
 
   setServerConnectionConfig(serverConnectionConfig) {
     return AbsDatabase.setCurrentServerConnectionConfig(serverConnectionConfig).then((data) => {
-      console.log('Set server connection config', JSON.stringify(data))
+      console.log('Set server connection config', JSON.stringify(redactServerConnectionConfig(data)))
       return data
     })
   }

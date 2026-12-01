@@ -196,7 +196,7 @@ export default {
       // Cannot use axios with this pdf reader so we need to handle the refresh separately
       // Should work on migrating to a different pdf reader in the future
       const newAccessToken = await this.$store.dispatch('user/refreshToken').catch((error) => {
-        console.error('Failed to refresh token', error)
+        console.error('Failed to refresh token', error?.message)
         return null
       })
       if (!newAccessToken) {

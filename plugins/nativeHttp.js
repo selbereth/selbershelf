@@ -102,7 +102,7 @@ export default function ({ store, $db, $socket }, inject) {
 
         return retryResponse.data
       } catch (error) {
-        console.error('[nativeHttp] Token refresh failed:', error)
+        console.error('[nativeHttp] Token refresh failed:', error?.message)
 
         // Only a refresh token the server rejected sends the user to login. A network or server error, or the retried request failing, keeps the session
         if (error?.sessionEnded) await this.handleRefreshFailure(serverConnectionConfig?.id)
@@ -190,7 +190,7 @@ export default function ({ store, $db, $socket }, inject) {
           refreshToken: userResponseData.user.refreshToken
         }
       } catch (error) {
-        console.error('[nativeHttp] Failed to refresh access token:', error)
+        console.error('[nativeHttp] Failed to refresh access token:', error?.message)
         throw error
       }
     },
@@ -233,7 +233,7 @@ export default function ({ store, $db, $socket }, inject) {
 
         console.log('[nativeHttp] Successfully updated tokens in store and secure storage')
       } catch (error) {
-        console.error('[nativeHttp] Failed to update tokens:', error)
+        console.error('[nativeHttp] Failed to update tokens:', error?.message)
         throw error
       }
     },

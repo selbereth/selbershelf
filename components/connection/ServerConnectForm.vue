@@ -95,6 +95,7 @@
 import { Browser } from '@capacitor/browser'
 import { CapacitorHttp } from '@capacitor/core'
 import { Dialog } from '@capacitor/dialog'
+import { redactServerConnectionConfig } from '@/utils/core/modules/dbRules'
 
 // TODO: when backend ready. See validateLoginFormResponse()
 //const requiredServerVersion = '2.5.0'
@@ -962,7 +963,7 @@ export default {
       }
 
       if (this.lastServerConnectionConfig) {
-        console.log('[ServerConnectForm] init with lastServerConnectionConfig', this.lastServerConnectionConfig)
+        console.log('[ServerConnectForm] init with lastServerConnectionConfig', redactServerConnectionConfig(this.lastServerConnectionConfig))
         this.connectToServer(this.lastServerConnectionConfig)
       } else {
         this.showForm = !this.serverConnectionConfigs.length

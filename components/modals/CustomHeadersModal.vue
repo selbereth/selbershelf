@@ -78,7 +78,7 @@ export default {
       this.$emit('update:customHeaders', { ...this.headersCopy })
     },
     submitForm() {
-      console.log('Submit form', this.newHeaderKey, this.newHeaderValue)
+      console.log('Submit form', this.newHeaderKey)
       this.headersCopy[this.newHeaderKey] = this.newHeaderValue
       this.newHeaderKey = ''
       this.newHeaderValue = ''

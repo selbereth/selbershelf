@@ -100,7 +100,7 @@ export default function ({ $axios, store, $db }) {
         newAccessToken = await store.dispatch('user/refreshToken')
       } catch (refreshError) {
         // The login is still good. Fail this request and keep the tokens, the next request tries again
-        console.error('Token refresh could not be completed, staying logged in:', refreshError)
+        console.error('Token refresh could not be completed, staying logged in:', refreshError?.message)
         isRefreshing = false
         processQueue(refreshError, null)
         return Promise.reject(error)
