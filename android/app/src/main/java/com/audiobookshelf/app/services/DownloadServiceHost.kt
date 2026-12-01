@@ -2,6 +2,7 @@ package com.audiobookshelf.app.services
 
 import android.content.Context
 import androidx.core.content.ContextCompat
+import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.device.FolderScanner
 import com.audiobookshelf.app.managers.DbManager
@@ -42,6 +43,9 @@ object DownloadServiceHost {
   fun ensure(context: Context): DownloadItemManager {
     if (manager == null) {
       val appContext = context.applicationContext
+      // The switches are read once per process, before the restore and the staging sweep below read them. A process started by the
+      // system (START_STICKY service, no MainActivity) never runs CoreHost.start, so this is where they load (idempotent).
+      CoreSwitch.load(appContext)
       DbManager.initialize(appContext)
       manager = DownloadItemManager(FolderScanner(appContext), appContext, ForwardingEmitter)
       restoreJob = scope.launch {
