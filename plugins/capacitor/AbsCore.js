@@ -1,6 +1,6 @@
 import { registerPlugin, WebPlugin } from '@capacitor/core'
 
-/** iOS keeps its native logic for now (the core is Android only): every call fails and no event ever arrives. */
+/** The web build has no core: the core runs natively on Android and iOS (CoreHost.kt, CoreHost.swift). Every call fails here and no event arrives. */
 class AbsCoreWeb extends WebPlugin {
   async call() {
     throw new Error('The JS core is not available on this platform')
