@@ -169,40 +169,19 @@ export default {
       this.page++
       this.updateProgress()
     },
-    async handleRefreshFailure() {
-      try {
-        console.log('[PdfReader] Handling refresh failure - logging out user')
-
-        const serverConnectionConfigId = this.$store.getters['user/getServerConnectionConfigId']
-
-        // Clear store
-        await this.$store.dispatch('user/logout')
-
-        if (serverConnectionConfigId) {
-          // Clear refresh token for server connection config
-          await this.$db.clearRefreshToken(serverConnectionConfigId)
-        }
-
-        if (window.location.pathname !== '/connect') {
-          window.location.href = '/connect?error=refreshTokenFailed&serverConnectionConfigId=' + serverConnectionConfigId
-        }
-      } catch (error) {
-        console.error('[PdfReader] Failed to handle refresh failure:', error)
-      }
-    },
     async refreshToken() {
       if (this.isRefreshing) return
       this.isRefreshing = true
-      // Cannot use axios with this pdf reader so we need to handle the refresh separately
-      // Should work on migrating to a different pdf reader in the future
-      const newAccessToken = await this.$store.dispatch('user/refreshToken').catch((error) => {
-        console.error('Failed to refresh token', error?.message)
-        return null
-      })
-      if (!newAccessToken) {
-        this.handleRefreshFailure()
-        return
+      // Cannot use axios with this pdf reader, so it asks the store, which asks the JS core for the new token. The store signs out
+      // when the core refuses the refresh token; a refresh that could not be completed keeps the login and the reader stays open
+      let newAccessToken = null
+      try {
+        newAccessToken = await this.$store.dispatch('user/refreshToken')
+      } catch (error) {
+        console.error('Token refresh could not be completed, staying logged in:', error?.message)
       }
+      this.isRefreshing = false
+      if (!newAccessToken) return
 
       // Force Vue to re-render the PDF component by creating a new object
       this.pdfDocInitParams = {
@@ -211,7 +190,6 @@ export default {
           Authorization: `Bearer ${newAccessToken}`
         }
       }
-      this.isRefreshing = false
     },
     async error(err) {
       if (err && err.status === 401) {

@@ -17,6 +17,8 @@ const stubPlugin = {
   setup(b) {
     b.onResolve({ filter: /^@\/plugins\/capacitor$/ }, () => ({ path: resolve(stubs, 'capacitor.js') }))
     b.onResolve({ filter: /^epubjs$/ }, () => ({ path: resolve(stubs, 'epubjs.js') }))
+    // Capacitor packages the store and the screens' HTTP code import (store/user.js, plugins/nativeHttp.js)
+    b.onResolve({ filter: /^@capacitor\/(core|browser)$/ }, () => ({ path: resolve(stubs, 'capacitor-packages.js') }))
     // Nuxt's '@/utils/...' points at the repo's utils folder (plugins/autoDelete.js imports it)
     b.onResolve({ filter: /^@\/utils\// }, (args) => ({ path: resolve(dir, args.path.slice('@/utils/'.length)) + '.js' }))
   }
