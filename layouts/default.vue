@@ -149,7 +149,7 @@ export default {
 
       await this.$store.dispatch('user/loadUserSettings')
     },
-    async attemptConnection() {
+    async attemptConnection(loadedDeviceData = null) {
       console.warn('[default] attemptConnection')
       if (!this.networkConnected) {
         console.warn('[default] No network connection')
@@ -161,7 +161,8 @@ export default {
       }
       this.attemptingConnection = true
 
-      const deviceData = await this.$db.getDeviceData()
+      // mounted() passes the device data it already loaded; the network watcher calls without it
+      const deviceData = loadedDeviceData || (await this.$db.getDeviceData())
       let serverConfig = null
       if (deviceData) {
         this.$store.commit('globals/setHapticFeedback', deviceData.deviceSettings?.hapticFeedback)
@@ -414,7 +415,7 @@ export default {
         await this.initLibraries()
       } else {
         AbsLogger.info({ tag: 'default', message: `mounted: Server not connected, attempt connection` })
-        await this.attemptConnection()
+        await this.attemptConnection(deviceData)
       }
 
       const didSyncLocalSessions = await this.syncLocalSessions(true)
