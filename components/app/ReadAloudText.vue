@@ -193,8 +193,15 @@ export default {
       const call = awake ? KeepAwake.keepAwake() : KeepAwake.allowSleep()
       call.catch((error) => console.error('[ReadAloudText] failed to set keep awake', error))
     },
+    /**
+     * The card changed size (the screen turned, the player was laid out for it a moment after the window changed): the text wraps
+     * differently, so where the current sentence is has to be measured again, and the view jumps to it instead of riding there.
+     */
     onResize() {
-      this.$nextTick(() => this.measure())
+      this.$nextTick(() => {
+        this.measure()
+        this.needsSnap = true
+      })
     }
   },
   mounted() {
@@ -202,8 +209,14 @@ export default {
     this.updateKeepAwake()
     this.raf = requestAnimationFrame(this.frame)
     window.addEventListener('resize', this.onResize)
+    // The window's resize comes before the player has resized the card: this follows the card itself
+    if (typeof ResizeObserver !== 'undefined' && this.$refs.viewport) {
+      this.resizeObserver = new ResizeObserver(() => this.onResize())
+      this.resizeObserver.observe(this.$refs.viewport)
+    }
   },
   beforeDestroy() {
+    if (this.resizeObserver) this.resizeObserver.disconnect()
     cancelAnimationFrame(this.raf)
     // Leaving the scrolling reader: the page view, if open, keeps its own
     if (!this.$store.state.showReader) KeepAwake.allowSleep().catch((error) => console.error('[ReadAloudText] failed to allow sleep', error))
