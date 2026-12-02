@@ -8,7 +8,8 @@ const T0 = 1_000_000
 const clone = (o) => JSON.parse(JSON.stringify(o))
 
 // Fake native (player, timer, system, session connectors) and the JS modules around the saver
-function setup({ net = { connected: true, metered: false }, store = {}, native = {}, legacy = false, timeoutMs = 5, coreSaver = true } = {}) {
+// flagsScript: the answers to the first system.flags calls, in order ('ok' | 'hang' | 'fail'); then flagsAfter (default 'ok': coreSaver)
+function setup({ net = { connected: true, metered: false }, store = {}, native = {}, legacy = false, timeoutMs = 5, coreSaver = true, flagsScript = [], flagsAfter = 'ok', flagsTimeoutMs = 5, retryMs = 1, sleep = undefined } = {}) {
   const clock = { t: T0 }
   const ctl = { serverError: null, localError: null, closeError: null, serverId: 'c1' }
   const nat = { playing: true, positionSec: 0, sessionId: 'ps1', silent: false, live: true, ...native }
@@ -24,8 +25,12 @@ function setup({ net = { connected: true, metered: false }, store = {}, native =
     call(connector, method, args) {
       calls.push({ connector, method, args })
       if (connector === 'system' && method === 'flags') {
+        const step = flagsScript.length ? flagsScript.shift() : flagsAfter
+        if (step === 'hang') return new Promise(() => {})
+        if (step === 'fail') return Promise.reject(new Error('native refused'))
         return coreSaver === 'error' ? Promise.reject(new Error('no answer')) : Promise.resolve({ coreSaver })
       }
+      if (connector === 'system' && method === 'saverActive') return Promise.resolve({})
       if (connector === 'system' && method === 'network') return Promise.resolve(netNow)
       if (connector === 'timer') {
         if (method === 'schedule') lastAt = args.atMs
@@ -71,7 +76,7 @@ function setup({ net = { connected: true, metered: false }, store = {}, native =
   }
   const saver = saverModule(bridge, {
     progress, db, tick, now: () => clock.t, log: (m) => logs.push(m), alert: (k) => alerts.push(k),
-    emit: () => {}, legacyTimeListening: legacy, positionTimeoutMs: timeoutMs
+    emit: () => {}, legacyTimeListening: legacy, positionTimeoutMs: timeoutMs, flagsTimeoutMs, retryMs, ...(sleep ? { sleep } : {})
   })
   saver.start()
   fire('system', 'network', net)
@@ -106,6 +111,14 @@ const playing = async (t, at = T0) => {
   await t.idle()
 }
 const paused = (t, positionSec, at) => t.state({ reason: 'paused', sessionId: t.native.sessionId, playing: false, positionSec }, at)
+// Waits (real time, a few ms each) until cond() holds; fails after 2 s
+async function until(cond) {
+  for (let i = 0; i < 400; i++) {
+    if (cond()) return
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  throw new Error('condition not reached')
+}
 const UNMETERED = { connected: true, metered: false }
 const METERED = { connected: true, metered: true }
 const OFFLINE = { connected: false, metered: false }
@@ -244,7 +257,7 @@ const tests = {
     assert.strictEqual(lp.isFinished, true)
     assert.strictEqual(lp.progress, 1)
     assert.strictEqual(lp.finishedAt, lp.lastUpdate)
-    assert.strictEqual(t.events.at(-1).name, 'Pause', 'Kotlin: the end is a pause (finished() finds the timer stopped)')
+    assert.deepStrictEqual(t.events.slice(-2).map((e) => e.name), ['Pause', 'Finished'], 'Kotlin: the end is a pause (finished() finds the timer stopped); the core adds Finished')
   },
 
   async 'the 0.99 finished rule is at 0.99 and not below (LocalMediaProgress.kt:48)'() {
@@ -461,22 +474,73 @@ const tests = {
     assert.deepStrictEqual(t.alerts, [])
   },
 
-  async 'a switch that cannot be read is off'() {
-    const t = setup({ coreSaver: 'error' })
-    await t.idle()
+  async 'a switch that cannot be read is retried, not left off: each failure is one log line, then the saver is active once'() {
+    const t = setup({ flagsScript: ['fail', 'fail'] })
+    await until(() => t.logs.includes('saver: active'))
+    assert.strictEqual(t.logs.filter((m) => m.includes('could not be read')).length, 2, 'one line per failure')
+    assert.strictEqual(t.logs.filter((m) => m === 'saver: active').length, 1)
+    assert.strictEqual(t.calls.filter((c) => c.method === 'saverActive').length, 1, 'native is told once')
     t.opened(book())
     await playing(t)
+    assert.deepStrictEqual(t.events.map((e) => e.name), ['Play'])
+  },
+
+  async 'a hung switch read times out, is retried, and the saver starts when the retry answers'() {
+    const t = setup({ flagsScript: ['hang'] })
+    await until(() => t.logs.includes('saver: active'))
+    assert.strictEqual(t.logs.filter((m) => m.includes('could not be read')).length, 1, 'one line for the hung read')
+    assert.ok(t.logs.some((m) => m.includes('attempt 1') && m.includes('no answer from native within 5 ms')))
+    assert.strictEqual(t.calls.filter((c) => c.method === 'saverActive').length, 1)
+    t.opened(book())
+    await playing(t)
+    assert.deepStrictEqual(t.events.map((e) => e.name), ['Play'], 'the saver runs after the retry')
+    assert.strictEqual(t.schedules().at(-1).id, 'progress')
+  },
+
+  async 'a switch read that keeps failing is logged each time and never turns the saver on'() {
+    // Three retries, then the wait never ends (no timer is left, so the test process can exit); the queued events wait behind the gate
+    let waits = 0
+    const t = setup({ flagsAfter: 'fail', sleep: () => (++waits <= 3 ? Promise.resolve() : new Promise(() => {})) })
+    await until(() => t.logs.filter((m) => m.includes('could not be read')).length === 4)
+    t.opened(book())
+    t.state({ reason: 'playing', sessionId: 'ps1', playing: true, positionSec: 0 }, T0)
+    await new Promise((r) => setTimeout(r, 20))
+    assert.deepStrictEqual([t.sent.session, t.events, t.store], [[], [], {}])
+    assert.ok(!t.logs.includes('saver: active'))
+    assert.strictEqual(t.calls.filter((c) => c.method === 'saverActive').length, 0, 'native is not told the saver runs')
+  },
+
+  async 'the end of the media writes Finished after its Pause, once (MediaProgressSyncer.kt:181-195, finished() is not reached)'() {
+    const t = setup()
+    t.opened(book())
+    await playing(t)
+    t.native.positionSec = 100
+    t.tickAt(T0 + 100000)
+    t.state({ reason: 'ended', sessionId: 'ps1', playing: false, positionSec: 100 }, T0 + 100000)
     await t.idle()
-    assert.strictEqual(t.schedules().length, 0)
-    assert.strictEqual(t.saver.snapshot().sessionId, null, 'no session is taken while the switch is unknown')
-    assert.ok(t.logs.some((m) => m.includes('switch could not be read')))
+    t.state({ reason: 'ended', sessionId: 'ps1', playing: false, positionSec: 100 }, T0 + 100000)
+    await t.idle()
+    assert.deepStrictEqual(t.events.map((e) => e.name), ['Play', 'Save', 'Pause', 'Finished'])
+    assert.strictEqual(t.events.at(-1).currentTime, 100)
+    assert.strictEqual(t.sent.session.length, 1, 'the end syncs the listened time once')
+  },
+
+  async 'a pause that ExoPlayer reports before the end keeps its Pause, and the end still writes Finished once'() {
+    const t = setup()
+    t.opened(book())
+    await playing(t)
+    paused(t, 50, T0 + 50000)
+    await t.idle()
+    t.state({ reason: 'ended', sessionId: 'ps1', playing: false, positionSec: 50 }, T0 + 51000)
+    await t.idle()
+    assert.deepStrictEqual(t.events.map((e) => e.name), ['Play', 'Pause', 'Finished'], 'the Pause comes once, then the Finished once')
   },
 
   async 'switch on: start reads the network, and after a core restart the open session comes back from the core record and the window restarts while playing'() {
     const store = { openSession: { ps1: { session: book({ currentTime: 40, timeListening: 30 }), unsentSec: 7 } } }
     const t = setup({ store, native: { positionSec: 50, playing: true }, net: UNMETERED })
     await t.idle()
-    assert.deepStrictEqual(t.calls.slice(0, 2).map((c) => c.connector + '.' + c.method), ['system.flags', 'system.network'])
+    assert.deepStrictEqual(t.calls.slice(0, 3).map((c) => c.connector + '.' + c.method), ['system.flags', 'system.saverActive', 'system.network'])
     assert.deepStrictEqual(t.saver.snapshot(), { sessionId: 'ps1', running: true, unsentSec: 7, failedSyncs: 0 })
     assert.strictEqual(t.schedules().at(-1).atMs, T0 + TICK_MS, 'the 15 s tick is asked again')
   },
