@@ -35,15 +35,20 @@ class MediaPlayerWidget : AppWidgetProvider() {
 
     DbManager.initialize(context)
 
-    DeviceManager.deviceData.lastPlaybackSession?.let {
-      val appWidgetManager = AppWidgetManager.getInstance(context)
-      val componentName = ComponentName(context, MediaPlayerWidget::class.java)
-      val ids = appWidgetManager.getAppWidgetIds(componentName)
-      Log.d(tag, "Setting initial widget state with last playback session ${it.displayTitle}")
-      for (widgetId in ids) {
-        updateAppWidget(context, appWidgetManager, widgetId, it, false, true)
-      }
-    }
+    // Off the main thread: the first device data read can take seconds on a cold start
+    val appContext = context.applicationContext
+    Thread({
+              DeviceManager.deviceData.lastPlaybackSession?.let {
+                val appWidgetManager = AppWidgetManager.getInstance(appContext)
+                val componentName = ComponentName(appContext, MediaPlayerWidget::class.java)
+                val ids = appWidgetManager.getAppWidgetIds(componentName)
+                Log.d(tag, "Setting initial widget state with last playback session ${it.displayTitle}")
+                for (widgetId in ids) {
+                  updateAppWidget(appContext, appWidgetManager, widgetId, it, false, true)
+                }
+              }
+            }, "MediaPlayerWidgetInit")
+            .start()
 
     // Enter relevant functionality for when the first widget is created
     DeviceManager.initializeWidgetUpdater(context)

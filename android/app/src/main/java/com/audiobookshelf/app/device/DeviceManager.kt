@@ -38,6 +38,12 @@ object DeviceManager {
   var deviceData: DeviceData
     get() = loadedDeviceData ?: synchronized(this) { loadedDeviceData ?: dbManager.getDeviceData().also { loadedDeviceData = it } }
     set(value) = synchronized(this) { loadedDeviceData = value }
+
+  /**
+   * True once the device data is in memory. Never blocks: main-thread callers check this before reading [deviceData] when the
+   * read could wait on the first (slow) load, and do the read on a background thread otherwise.
+   */
+  val isDeviceDataLoaded: Boolean get() = loadedDeviceData != null
   var serverConnectionConfig: ServerConnectionConfig? = null
 
   val serverConnectionConfigId get() = serverConnectionConfig?.id ?: ""

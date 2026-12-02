@@ -428,7 +428,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     mPlayer.setAudioAttributes(audioAttributes, true)
 
     volumeBoostManager.setAudioSessionId(mPlayer.audioSessionId)
-    applyVolumeBoost()
+    applyVolumeBoostWhenLoaded()
 
     // attach player to playerNotificationManager
     playerNotificationManager.setPlayer(mPlayer)
@@ -440,9 +440,25 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     volumeBoostManager.setAudioSessionId(audioSessionId)
   }
 
-  /** Applies the volume boost from device settings to the local player. */
+  /** Applies the volume boost from device settings to the local player. Main thread only, and only once the data is loaded. */
   fun applyVolumeBoost() {
     volumeBoostManager.setBoost(deviceSettings.volumeBoost)
+  }
+
+  /**
+   * Applies the volume boost on the main thread as soon as the device data is loaded. The first load of the device data can take
+   * seconds on a cold start, so when it is not loaded yet a background thread waits for it and then posts the boost to the main thread.
+   */
+  private fun applyVolumeBoostWhenLoaded() {
+    if (DeviceManager.isDeviceDataLoaded) {
+      applyVolumeBoost()
+      return
+    }
+    Thread({
+              DeviceManager.deviceData // blocks this background thread until the device data is loaded
+              Handler(Looper.getMainLooper()).post { applyVolumeBoost() }
+            }, "VolumeBoostLoad")
+            .start()
   }
 
   /*
