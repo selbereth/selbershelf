@@ -1,0 +1,125 @@
+diff --git a/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/LogRedactor.java b/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/LogRedactor.java
+new file mode 100644
+index 0000000..5eb826e
+--- /dev/null
++++ b/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/LogRedactor.java
+@@ -0,0 +1,70 @@
++package com.getcapacitor;
++
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * Removes secrets from text before Capacitor writes it to logcat: Bearer tokens, Authorization and Cookie headers,
++ * token, password and api-key fields (JSON, headers or query strings), and any bare JWT ("eyJ...").
++ * Patched into @capacitor/android by patches/@capacitor+android+7.2.0.patch. The rules match the app's own
++ * file log (DebugLogRules.redact in the app), plus the bare JWT rule. Pure Java, no Android classes.
++ */
++public final class LogRedactor {
++
++    static final String REDACTED = "<redacted>";
++
++    private static final Pattern BEARER = Pattern.compile("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+");
++    private static final Pattern AUTHORIZATION = Pattern.compile("(?i)(authorization[\"']?\\s*[:=]\\s*[\"']?)[^\\r\\n\"']*");
++    private static final Pattern COOKIE = Pattern.compile("(?i)((?:set-)?cookie[\"']?\\s*[:=]\\s*[\"']?)[^\\r\\n\"']*");
++    private static final Pattern SECRET_KEY = Pattern.compile(
++        "(?i)((?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|api[_-]?key|client[_-]?secret|secret)[\"']?\\s*[:=]\\s*)" +
++        "(\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|[^\\s,&;}\\]\"']+)"
++    );
++    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]*)*");
++
++    private LogRedactor() {}
++
++    /** Returns the text with every secret value replaced by {@code <redacted>}. Null stays null. */
++    public static String redact(String text) {
++        if (text == null || text.isEmpty()) {
++            return text;
++        }
++        String out = keepGroupOne(BEARER, text);
++        out = keepGroupOne(AUTHORIZATION, out);
++        out = keepGroupOne(COOKIE, out);
++        out = redactSecretFields(out);
++        return JWT.matcher(out).replaceAll(Matcher.quoteReplacement(REDACTED));
++    }
++
++    /** Replaces each match with its first group followed by {@code <redacted>}. */
++    private static String keepGroupOne(Pattern pattern, String text) {
++        Matcher m = pattern.matcher(text);
++        StringBuffer sb = new StringBuffer();
++        while (m.find()) {
++            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + REDACTED));
++        }
++        m.appendTail(sb);
++        return sb.toString();
++    }
++
++    /** Like {@link #keepGroupOne} but keeps the quotes around a quoted value, as in {@code "token":"<redacted>"}. */
++    private static String redactSecretFields(String text) {
++        Matcher m = SECRET_KEY.matcher(text);
++        StringBuffer sb = new StringBuffer();
++        while (m.find()) {
++            String value = m.group(2);
++            char first = value.charAt(0);
++            String replacement;
++            if (first == '"') {
++                replacement = "\"" + REDACTED + "\"";
++            } else if (first == '\'') {
++                replacement = "'" + REDACTED + "'";
++            } else {
++                replacement = REDACTED;
++            }
++            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + replacement));
++        }
++        m.appendTail(sb);
++        return sb.toString();
++    }
++}
+diff --git a/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/Logger.java b/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/Logger.java
+index 9d24fed..3bed987 100644
+--- a/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/Logger.java
++++ b/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/Logger.java
+@@ -42,7 +42,7 @@ public class Logger {
+             return;
+         }
+ 
+-        Log.v(tag, message);
++        Log.v(tag, LogRedactor.redact(message));
+     }
+ 
+     public static void debug(String message) {
+@@ -54,7 +54,7 @@ public class Logger {
+             return;
+         }
+ 
+-        Log.d(tag, message);
++        Log.d(tag, LogRedactor.redact(message));
+     }
+ 
+     public static void info(String message) {
+@@ -66,7 +66,7 @@ public class Logger {
+             return;
+         }
+ 
+-        Log.i(tag, message);
++        Log.i(tag, LogRedactor.redact(message));
+     }
+ 
+     public static void warn(String message) {
+@@ -78,7 +78,7 @@ public class Logger {
+             return;
+         }
+ 
+-        Log.w(tag, message);
++        Log.w(tag, LogRedactor.redact(message));
+     }
+ 
+     public static void error(String message) {
+@@ -94,7 +94,7 @@ public class Logger {
+             return;
+         }
+ 
+-        Log.e(tag, message, e);
++        Log.e(tag, LogRedactor.redact(message), e);
+     }
+ 
+     public static boolean shouldLog() {
