@@ -1,44 +1,4 @@
-export default function ({ $axios, store, $db }) {
-  // Track if we're currently refreshing to prevent multiple refresh attempts
-  let isRefreshing = false
-  let failedQueue = []
-
-  const processQueue = (error, token = null) => {
-    failedQueue.forEach(({ resolve, reject }) => {
-      if (error) {
-        reject(error)
-      } else {
-        resolve(token)
-      }
-    })
-    failedQueue = []
-  }
-
-  /**
-   * Handles the case when token refresh fails
-   * @param {string} [serverConnectionConfigId]
-   * @returns {Promise} - Promise that resolves when logout is complete
-   */
-  const handleRefreshFailure = async (serverConnectionConfigId) => {
-    try {
-      console.log('[axios] Handling refresh failure - logging out user')
-
-      // Clear store
-      await store.dispatch('user/logout')
-
-      if (serverConnectionConfigId) {
-        // Clear refresh token for server connection config
-        await $db.clearRefreshToken(serverConnectionConfigId)
-      }
-
-      if (window.location.pathname !== '/connect') {
-        window.location.href = '/connect?error=refreshTokenFailed&serverConnectionConfigId=' + serverConnectionConfigId
-      }
-    } catch (error) {
-      console.error('[axios] Failed to handle refresh failure:', error)
-    }
-  }
-
+export default function ({ $axios, store }) {
   $axios.onRequest((config) => {
     console.log('[Axios] Making request to ' + config.url)
     if (config.url.startsWith('http:') || config.url.startsWith('https:') || config.url.startsWith('capacitor:')) {
@@ -68,62 +28,31 @@ export default function ({ $axios, store, $db }) {
 
     // Handle 401 Unauthorized (token expired)
     if (code === 401 && !originalRequest._retry) {
-      // Skip refresh for auth endpoints to prevent infinite loops
-      if (originalRequest.url.endsWith('/auth/refresh') || originalRequest.url.endsWith('/login')) {
-        await handleRefreshFailure(store.getters['user/getServerConnectionConfigId'])
+      // The auth endpoints themselves never get a refresh: a refused login ends the session, a refused refresh is left to the caller
+      if (originalRequest.url.endsWith('/auth/refresh')) return Promise.reject(error)
+      if (originalRequest.url.endsWith('/login')) {
+        await store.dispatch('user/sessionEnded', { serverConnectionConfigId: store.getters['user/getServerConnectionConfigId'] })
         return Promise.reject(error)
-      }
-
-      if (isRefreshing) {
-        // If already refreshing, queue this request
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject })
-        })
-          .then((token) => {
-            if (!originalRequest.headers) {
-              originalRequest.headers = {}
-            }
-            originalRequest.headers['Authorization'] = `Bearer ${token}`
-            return $axios(originalRequest)
-          })
-          .catch((err) => {
-            return Promise.reject(err)
-          })
       }
 
       originalRequest._retry = true
-      isRefreshing = true
+      const sentHeaders = originalRequest.headers || {}
+      const sentToken = String(sentHeaders.Authorization || (sentHeaders.common && sentHeaders.common.Authorization) || '').replace(/^Bearer /, '')
 
+      // The JS core refreshes the login (once for all the requests that failed together) and the store takes the new token
       let newAccessToken = null
       try {
-        // Updates the store if successful. Null: the server rejected the refresh token. Throws: it could not be asked (no network, server error)
-        newAccessToken = await store.dispatch('user/refreshToken')
+        newAccessToken = await store.dispatch('user/refreshToken', { staleToken: sentToken })
       } catch (refreshError) {
-        // The login is still good. Fail this request and keep the tokens, the next request tries again
+        // The login is still good (no network, server error, no core): fail this request and try again next time
         console.error('Token refresh could not be completed, staying logged in:', refreshError?.message)
-        isRefreshing = false
-        processQueue(refreshError, null)
         return Promise.reject(error)
       }
-      isRefreshing = false
+      // null: the core refused the refresh token and the store has signed out already
+      if (!newAccessToken) return Promise.reject(error)
 
-      if (!newAccessToken) {
-        // Only now the session is really over
-        processQueue(error, null)
-        await handleRefreshFailure(store.getters['user/getServerConnectionConfigId'])
-        return Promise.reject(error)
-      }
-
-      // Update the original request with new token
-      if (!originalRequest.headers) {
-        originalRequest.headers = {}
-      }
-      originalRequest.headers['Authorization'] = `Bearer ${newAccessToken}`
-
-      // Process any queued requests
-      processQueue(null, newAccessToken)
-
-      // Retry the original request. If it fails the token is still valid, so this never logs out
+      originalRequest.headers = { ...sentHeaders, Authorization: `Bearer ${newAccessToken}` }
+      // If it fails the token is still valid, so this never logs out
       return $axios(originalRequest)
     }
 

@@ -1,6 +1,8 @@
 import { Browser } from '@capacitor/browser'
-import { AbsLogger } from '@/plugins/capacitor'
-import { CapacitorHttp } from '@capacitor/core'
+import { AbsLogger, callCore } from '@/plugins/capacitor'
+
+// The session end in progress: several refusals at once log the user out once (the core clears the session, the UI follows)
+let endingSession = null
 
 export const state = () => ({
   user: null,
@@ -141,25 +143,8 @@ export const actions = {
       console.error('Error opening browser', error)
     }
   },
-  async logout({ state, commit }, logoutFromServer = false) {
-    // Logging out from server deletes the session so the refresh token is no longer valid
-    // Currently this is not being used to support switching servers without logging back in (assuming refresh token is still valid)
-    // We may want to make this change in the future
-    if (state.serverConnectionConfig && logoutFromServer) {
-      const refreshToken = await this.$db.getRefreshToken(state.serverConnectionConfig.id)
-      const options = {}
-      if (refreshToken) {
-        // Refresh token is used to delete the session on the server
-        options.headers = {
-          'x-refresh-token': refreshToken
-        }
-      }
-      // Logout from server
-      await this.$nativeHttp.post('/logout', null, options).catch((error) => {
-        console.error('Failed to logout', error)
-      })
-    }
-
+  // Signs out of this device only. Nothing here calls the server: the sign-out of a session belongs to the JS core
+  async logout({ state, commit }) {
     await this.$db.logout()
     this.$socket.logout()
     this.$localStore.removeLastLibraryId()
@@ -168,70 +153,70 @@ export const actions = {
     await AbsLogger.info({ tag: 'user', message: `Logged out from server ${state.serverConnectionConfig?.name || 'Not connected'}` })
   },
   /**
-   * @returns {Promise<string|null>} the new access token, or null when the server rejected the refresh token (the session is over).
-   * Throws when the refresh could not be completed (no network, timeout, server error): the session is still good, so the caller must not log out.
+   * The screens' only way to a new access token. The JS core owns the refresh (utils/core/modules/api.js, `api.refreshAuthTokens`):
+   * it refreshes once per server however many callers ask, saves the tokens, and clears the session itself when the server refuses
+   * the refresh token. Here the store only takes the answer.
+   * @param {{ serverConnectionConfigId?: string, staleToken?: string }} [options] the server (default the current one); the token the
+   *   refused request was sent with: when the store already holds a newer one, that one is returned without asking the core.
+   * @returns {Promise<string|null>} the access token, or null when the session is over (the core refused it; the UI is signed out).
+   * Throws when the refresh could not be completed (no network, server error, no core on this platform): the login is kept.
    */
-  async refreshToken({ getters, commit, state, dispatch }) {
-    const refreshToken = await this.$db.getRefreshToken(getters.getServerConnectionConfigId)
-    if (!refreshToken) {
-      console.error('No refresh token found')
+  async refreshToken({ getters, state, dispatch }, { serverConnectionConfigId, staleToken } = {}) {
+    const currentId = getters.getServerConnectionConfigId
+    const id = serverConnectionConfigId || currentId
+    if (!id) return null
+    const isCurrent = id === currentId
+    if (isCurrent && staleToken && getters.getToken && getters.getToken !== staleToken) return getters.getToken
+
+    const answer = await callCore('api.refreshAuthTokens', { serverConnectionConfigId: id }, 150000)
+    if (answer?.result === 'success' && answer.accessToken) {
+      await dispatch('tokenRefreshed', { accessToken: answer.accessToken })
+      return answer.accessToken
+    }
+    if (answer?.result === 'rejected') {
+      // The core has cleared the session and sent onTokenRefreshFailure (plugins/db.js does the same); this makes it certain here too
+      if (isCurrent) await dispatch('sessionEnded', { serverConnectionConfigId: id })
       return null
     }
-
-    const serverAddress = getters.getServerAddress
-
-    const response = await CapacitorHttp.post({
-      url: `${serverAddress}/auth/refresh`,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-refresh-token': refreshToken
-      },
-      data: {}
-    })
-
-    if (response.status === 401 || response.status === 403) {
-      console.error('[user] Token refresh rejected by the server:', response.status)
-      // A refresh token works once: if the native side refreshed first, the stored token is already the next one
-      const latest = await this.$db.getRefreshToken(getters.getServerConnectionConfigId)
-      if (latest && latest !== refreshToken) return dispatch('refreshToken')
-      return null
-    }
-    if (response.status !== 200) {
-      console.error('[user] Token refresh request failed:', response.status)
-      throw new Error(`Token refresh failed with status ${response.status}`)
-    }
-
-    const userResponseData = response.data
-    if (!userResponseData?.user?.accessToken) {
-      console.error('[user] No access token in refresh response')
-      throw new Error('No access token in refresh response')
-    }
-
-    // Update the config with new tokens
-    const updatedConfig = {
-      ...state.serverConnectionConfig,
-      token: userResponseData.user.accessToken,
-      refreshToken: userResponseData.user.refreshToken
-    }
-
-    // Save updated config to secure storage, persists refresh token in secure storage
-    const savedConfig = await this.$db.setServerConnectionConfig(updatedConfig)
-
-    // Update the store
-    commit('setAccessToken', userResponseData.user.accessToken)
-
-    // Re-authenticate socket if necessary
+    throw new Error('Could not refresh the login - try again')
+  },
+  /**
+   * A new access token from the core (the answer of refreshToken, or the onTokenRefresh event of a refresh the core made for a call of
+   * its own). Updates the store and re-authenticates the socket. Does nothing when the store already has this token.
+   */
+  tokenRefreshed({ state, commit }, { accessToken } = {}) {
+    if (!accessToken || state.accessToken === accessToken) return
+    commit('setAccessToken', accessToken)
+    if (state.serverConnectionConfig) commit('setServerConnectionConfig', { ...state.serverConnectionConfig, token: accessToken })
     if (this.$socket?.connected && !this.$socket.isAuthenticated) {
       this.$socket.sendAuthenticate()
     } else if (!this.$socket) {
       console.warn('[user] Socket not available, cannot re-authenticate')
     }
-
-    if (savedConfig) {
-      commit('setServerConnectionConfig', savedConfig)
+  },
+  /**
+   * The session of a server is over: the core refused its refresh token and forgot it. Signs out and sends the UI to /connect, once.
+   * Ignored when that server is not the one the store is signed in to (already signed out).
+   */
+  sessionEnded({ state, dispatch }, { serverConnectionConfigId } = {}) {
+    const current = state.serverConnectionConfig
+    if (!current || (serverConnectionConfigId && current.id !== serverConnectionConfigId)) return
+    if (!endingSession) {
+      endingSession = (async () => {
+        try {
+          console.log('[user] Session ended by the core - logging out')
+          await dispatch('logout')
+          if (window.location.pathname !== '/connect') {
+            window.location.href = '/connect?error=refreshTokenFailed&serverConnectionConfigId=' + current.id
+          }
+        } catch (error) {
+          console.error('[user] Failed to end the session:', error)
+        }
+      })()
+      // Only while it runs: once the sign-out is done the store has no server, so later calls return above
+      endingSession.finally(() => (endingSession = null))
     }
-
-    return userResponseData.user.accessToken
+    return endingSession
   }
 }
 

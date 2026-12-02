@@ -24,3 +24,12 @@ export const AbsFileSystem = {
   deleteTrackFromItem: record('AbsFileSystem.deleteTrackFromItem', {}),
   deleteItem: record('AbsFileSystem.deleteItem', {})
 }
+
+// The JS core (plugins/capacitor/AbsCore.js). Tests set coreAnswers[method] to a value or a function(args) that answers the call
+export const coreAnswers = {}
+export async function callCore(method, args = {}) {
+  calls.push(['callCore', method, args])
+  if (!(method in coreAnswers)) throw new Error('no core answer in the test for ' + method)
+  const answer = coreAnswers[method]
+  return typeof answer === 'function' ? answer(args) : answer
+}

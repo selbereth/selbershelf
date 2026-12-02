@@ -127,18 +127,14 @@ class DbService {
 export default ({ app, store }, inject) => {
   inject('db', new DbService())
 
-  // Listen for token refresh events from native app
+  // The core refreshed the login (for a call of its own too): take the new token, re-authenticate the socket
   AbsDatabase.addListener('onTokenRefresh', (data) => {
-    store.commit('user/setAccessToken', data.accessToken)
+    store.dispatch('user/tokenRefreshed', { accessToken: data.accessToken })
   })
 
-  // Listen for token refresh failure events from native app
-  AbsDatabase.addListener('onTokenRefreshFailure', async (data) => {
+  // The core refused the refresh token and cleared the session: sign out and go to the login page
+  AbsDatabase.addListener('onTokenRefreshFailure', (data) => {
     console.log('[db] onTokenRefreshFailure')
-    // Clear store and redirect to login page
-    await store.dispatch('user/logout')
-    if (window.location.pathname !== '/connect') {
-      window.location.href = '/connect?error=refreshTokenFailed&serverConnectionConfigId=' + data.serverConnectionConfigId || ''
-    }
+    store.dispatch('user/sessionEnded', { serverConnectionConfigId: data?.serverConnectionConfigId })
   })
 }
