@@ -196,6 +196,75 @@ const tests = {
     t.put('localLibraryItems', 'l2', book('l2'))
     assert.deepStrictEqual(await t.call('setLocalMediaProgressFinished', { localLibraryItemId: 'l2', localEpisodeId: 'e1', isFinished: true }), { error: 'Invalid library item not a podcast' })
   },
+  async 'a finished download applies the server progress with the newer-wins rule, and returns the row the UI shows'() {
+    const t = setup()
+    t.put('localLibraryItems', 'l1', book('l1'))
+    const link = { serverConnectionConfigId: 'cfg', serverAddress: 'https://s', serverUserId: 'u', libraryItemId: 'li-l1', episodeId: null }
+    const server = (lastUpdate, extra = {}) => ({ libraryItemId: 'li-l1', duration: 100, progress: 0.5, currentTime: 50, isFinished: false, ebookLocation: null, ebookProgress: null, lastUpdate, startedAt: 1, finishedAt: null, episodeId: null, ...extra })
+    const apply = (progress, localEpisodeId = null) => t.call('applyDownloadedMediaProgress', { id: localEpisodeId ? 'l1-' + localEpisodeId : 'l1', localLibraryItemId: 'l1', localEpisodeId, link, progress })
+
+    // missing: the row is created from the server with the ids native sent
+    const created = await apply(server(5))
+    assert.strictEqual(created.localMediaProgress.id, 'l1')
+    assert.strictEqual(created.localMediaProgress.currentTime, 50)
+    assert.strictEqual(created.localMediaProgress.localLibraryItemId, 'l1')
+    assert.strictEqual(created.localMediaProgress.serverConnectionConfigId, 'cfg')
+    assert.strictEqual(created.localMediaProgress.libraryItemId, 'li-l1')
+    assert.strictEqual(t.get('localMediaProgress', 'l1').lastUpdate, 5)
+
+    // newer: the server replaces the local row
+    t.put('localMediaProgress', 'l1', { ...t.get('localMediaProgress', 'l1'), currentTime: 10, progress: 0.1, lastUpdate: 5 })
+    const newer = await apply(server(9, { currentTime: 70, progress: 0.7 }))
+    assert.strictEqual(newer.localMediaProgress.currentTime, 70)
+    assert.strictEqual(t.get('localMediaProgress', 'l1').currentTime, 70)
+
+    // older: the local row is kept, not moved backwards, and nothing is written over it
+    t.put('localMediaProgress', 'l1', { ...t.get('localMediaProgress', 'l1'), currentTime: 300, progress: 0.9, lastUpdate: 20 })
+    const before = t.data.localMediaProgress.l1
+    const older = await apply(server(9, { currentTime: 70, progress: 0.7 }))
+    assert.strictEqual(older.localMediaProgress.currentTime, 300, 'the UI gets the newer local row')
+    assert.strictEqual(t.data.localMediaProgress.l1, before, 'the stored row is not written')
+
+    // equal lastUpdate: the local row wins (same as sync.js)
+    const equal = await apply(server(20, { currentTime: 1 }))
+    assert.strictEqual(equal.localMediaProgress.currentTime, 300)
+
+    // no numeric lastUpdate: cannot be compared, so no write and the existing row comes back
+    const nothing = await apply(server(undefined, { currentTime: 1 }))
+    assert.strictEqual(nothing.localMediaProgress.currentTime, 300)
+    assert.deepStrictEqual(await t.call('applyDownloadedMediaProgress', { id: 'zz', localLibraryItemId: 'zz', progress: server(undefined) }), { localMediaProgress: null })
+  },
+  async 'a finished download: ebook-only progress is created and a newer ebook position replaces the local one'() {
+    const t = setup()
+    t.put('localLibraryItems', 'e1', book('e1', { mediaType: 'book', media: { duration: 0 } }))
+    const link = { serverConnectionConfigId: 'cfg', serverAddress: 'https://s', serverUserId: 'u', libraryItemId: 'li-e1', episodeId: null }
+    const ebook = (lastUpdate, ebookLocation, ebookProgress) => ({ libraryItemId: 'li-e1', duration: 0, progress: 0, currentTime: 0, isFinished: false, ebookLocation, ebookProgress, lastUpdate, startedAt: 1, finishedAt: null, episodeId: null })
+    const apply = (progress) => t.call('applyDownloadedMediaProgress', { id: 'e1', localLibraryItemId: 'e1', localEpisodeId: null, link, progress })
+
+    const created = await apply(ebook(3, 'epubcfi(/6/2)', 0.2))
+    assert.strictEqual(created.localMediaProgress.ebookLocation, 'epubcfi(/6/2)')
+    assert.strictEqual(created.localMediaProgress.ebookProgress, 0.2)
+
+    // local ebook position newer than the server's: kept
+    t.put('localMediaProgress', 'e1', { ...t.get('localMediaProgress', 'e1'), ebookLocation: 'epubcfi(/6/9)', ebookProgress: 0.6, lastUpdate: 10 })
+    const kept = await apply(ebook(4, 'epubcfi(/6/4)', 0.3))
+    assert.strictEqual(kept.localMediaProgress.ebookLocation, 'epubcfi(/6/9)')
+
+    // server ebook position newer: replaces it
+    const replaced = await apply(ebook(11, 'epubcfi(/6/12)', 0.8))
+    assert.strictEqual(replaced.localMediaProgress.ebookLocation, 'epubcfi(/6/12)')
+    assert.strictEqual(t.get('localMediaProgress', 'e1').ebookProgress, 0.8)
+  },
+  async 'a finished download of a podcast episode: the row id is the one native sent'() {
+    const t = setup()
+    t.put('localLibraryItems', 'p1', book('p1', { mediaType: 'podcast', media: { episodes: [{ id: 'ep1', serverEpisodeId: 'se1', duration: 60 }] } }))
+    const progress = { libraryItemId: 'li-p1', episodeId: 'se1', duration: 60, progress: 0.25, currentTime: 15, isFinished: false, ebookLocation: null, ebookProgress: null, lastUpdate: 7, startedAt: 1, finishedAt: null }
+    const r = await t.call('applyDownloadedMediaProgress', { id: 'p1-ep1', localLibraryItemId: 'p1', localEpisodeId: 'ep1', link: { serverConnectionConfigId: 'cfg', serverAddress: 'https://s', serverUserId: 'u', libraryItemId: 'li-p1', episodeId: 'se1' }, progress })
+    assert.strictEqual(r.localMediaProgress.id, 'p1-ep1')
+    assert.strictEqual(r.localMediaProgress.localEpisodeId, 'ep1')
+    assert.strictEqual(r.localMediaProgress.episodeId, 'se1')
+    assert.strictEqual(t.get('localMediaProgress', 'p1-ep1').currentTime, 15)
+  },
   async 'a server progress by web socket: creates for a local item, updates existing with a history event'() {
     const t = setup()
     t.put('localLibraryItems', 'l1', book('l1'))

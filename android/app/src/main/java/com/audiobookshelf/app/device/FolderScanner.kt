@@ -2,17 +2,25 @@ package com.audiobookshelf.app.device
 
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.anggrayudi.storage.file.*
+import com.audiobookshelf.app.core.CoreHost
 import com.audiobookshelf.app.data.*
 import com.audiobookshelf.app.models.DownloadItem
 import com.audiobookshelf.app.models.DownloadItemPart
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 
 /** Creates local-library records from a completed download manifest. */
 class FolderScanner(private val ctx: Context) {
   private val tag = "FolderScanner"
+  private val TIMEOUT_MS = 10000L
 
   data class DownloadItemScanResult(
           val localLibraryItem: LocalLibraryItem,
@@ -203,34 +211,59 @@ class FolderScanner(private val ctx: Context) {
     }
 
     val result = DownloadItemScanResult(localItem, null)
+    // The server progress is a snapshot from when the download was queued: the core applies it with the newer-wins rule and
+    // answers with the row to show (native writes no progress itself)
     item.userMediaProgress?.let { progress ->
       val progressId =
               if (item.episodeId.isNullOrEmpty()) localItem.id
               else "${localItem.id}-$localEpisodeId"
-      result.localMediaProgress =
-              LocalMediaProgress(
-                      progressId,
-                      localItem.id,
-                      localEpisodeId,
-                      progress.duration,
-                      progress.progress,
-                      progress.currentTime,
-                      progress.isFinished,
-                      progress.ebookLocation,
-                      progress.ebookProgress,
-                      progress.lastUpdate,
-                      progress.startedAt,
-                      progress.finishedAt,
-                      item.serverConnectionConfigId,
-                      item.serverAddress,
-                      item.serverUserId,
-                      item.libraryItemId,
-                      item.episodeId
-              )
-      DeviceManager.dbManager.saveLocalMediaProgress(result.localMediaProgress!!)
+      val args =
+              JSONObject()
+                      .put("id", progressId)
+                      .put("localLibraryItemId", localItem.id)
+                      .put("localEpisodeId", localEpisodeId ?: JSONObject.NULL)
+                      .put(
+                              "link",
+                              JSONObject()
+                                      .put("serverConnectionConfigId", item.serverConnectionConfigId ?: JSONObject.NULL)
+                                      .put("serverAddress", item.serverAddress ?: JSONObject.NULL)
+                                      .put("serverUserId", item.serverUserId ?: JSONObject.NULL)
+                                      .put("libraryItemId", item.libraryItemId ?: JSONObject.NULL)
+                                      .put("episodeId", item.episodeId ?: JSONObject.NULL)
+                      )
+                      .put("progress", JSONObject(jacksonObjectMapper().writeValueAsString(progress)))
+      result.localMediaProgress = applyDownloadedMediaProgress(args)
     }
     DeviceManager.dbManager.saveLocalLibraryItem(localItem)
     callback(result)
+  }
+
+  /**
+   * Asks the core to apply the download's server progress (db.applyDownloadedMediaProgress: newer wins, the row is created when
+   * missing). Blocks until the core answers or the timeout passes, so it runs on the scanner's background thread. Null when there is
+   * no answer: nothing is written then and the next server sync may bring the progress.
+   */
+  private fun applyDownloadedMediaProgress(args: JSONObject): LocalMediaProgress? {
+    if (Looper.myLooper() == Looper.getMainLooper()) return null
+    val latch = CountDownLatch(1)
+    val answer = AtomicReference<String?>(null)
+    CoreHost.callUp("core", "db.applyDownloadedMediaProgress", args, TIMEOUT_MS) { ok, json ->
+      if (ok) answer.set(json)
+      latch.countDown()
+    }
+    latch.await(TIMEOUT_MS + 2000L, TimeUnit.MILLISECONDS)
+    val row = try {
+      JSONObject(answer.get() ?: return null).optJSONObject("localMediaProgress") ?: return null
+    } catch (e: Exception) {
+      Log.e(tag, "Bad answer from the core for download progress: ${e.message}")
+      return null
+    }
+    return try {
+      jacksonObjectMapper().readValue(row.toString(), LocalMediaProgress::class.java)
+    } catch (e: Exception) {
+      Log.e(tag, "Could not read the core's download progress: ${e.message}")
+      null
+    }
   }
 
   private fun findFolderByPath(root: DocumentFile, subPath: String): DocumentFile? {

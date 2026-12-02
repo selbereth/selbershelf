@@ -33,7 +33,7 @@ export function syncModule(bridge, { log = console.log, db, api }) {
         log(`sync: server progress for item "${rules.mediaItemIdOf(server)}" has no lastUpdate, skipped`)
         continue
       }
-      if (server.lastUpdate > local.lastUpdate) {
+      if (rules.isServerProgressNewer(local, server)) {
         const logs = []
         if (!same(server.progress, local.progress)) logs.push(`Updated progress from ${local.progress} to ${server.progress}`)
         if (!same(server.currentTime, local.currentTime)) logs.push(`Updated currentTime from ${local.currentTime} to ${server.currentTime}`)

@@ -323,6 +323,32 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
     return { localMediaProgress: progress }
   }, { write: true })
 
+  /**
+   * A download finished: native sends the server's progress for the item (it only reports the facts: the ids it resolved and the
+   * server's progress). The newer-wins rule (dbRules.isServerProgressNewer, the same as sync.js) decides: a newer server progress
+   * replaces the local row, an older or equal one leaves it, and a missing row is created from the server. Returns the resulting row
+   * ({localMediaProgress}, null when the server progress cannot be compared), which is what the UI shows.
+   */
+  define('applyDownloadedMediaProgress', async ({ id, localLibraryItemId, localEpisodeId, link = {}, progress }) => {
+    const episode = nonEmpty(localEpisodeId)
+    const progressId = nonEmpty(id) || rules.localMediaProgressId(localLibraryItemId || '', episode)
+    const existing = await store.get(C.localMediaProgress, progressId)
+    const server = progress || {}
+    if (typeof server.lastUpdate !== 'number') return { localMediaProgress: existing ?? null }
+    if (existing && !rules.isServerProgressNewer(existing, server)) return { localMediaProgress: existing }
+    const row = existing
+      ? rules.applyServerProgress(existing, server)
+      : rules.applyServerProgress(
+          rules.newLocalMediaProgress(
+            { id: localLibraryItemId || '', ...link },
+            { id: progressId, localEpisodeId: episode, episodeId: link.episodeId ?? null, duration: 0, lastUpdate: server.lastUpdate, startedAt: 0 }
+          ),
+          server
+        )
+    await store.put(C.localMediaProgress, row.id, row)
+    return { localMediaProgress: row }
+  }, { write: true })
+
   /** A server progress arrived by web socket: update the matching local progress, or create it for a local item */
   define('syncServerMediaProgressWithLocalMediaProgress', async ({ mediaProgress, localLibraryItemId, localEpisodeId, localMediaProgressId }) => {
     const episode = nonEmpty(localEpisodeId)
