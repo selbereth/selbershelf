@@ -148,3 +148,11 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+// Unit tests load the Capacitor classes, which Capacitor compiles for Java 21 (patches/@capacitor+android+7.2.0.patch
+// adds LogRedactor). The Kotlin code stays on the toolchain above; only the test JVM needs 21.
+tasks.withType(Test).configureEach {
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+}
