@@ -47,6 +47,8 @@ const native = {
   },
   device: {
     volume: primitive('device.volume'),
+    boost: primitive('device.boost'),
+    setBoost: (db) => primitive('device.setBoost')({ db }),
     adjustVolume: (direction) => primitive('device.adjustVolume')({ direction })
   },
   api: {

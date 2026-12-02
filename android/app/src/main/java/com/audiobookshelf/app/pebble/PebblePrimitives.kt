@@ -3,6 +3,7 @@ package com.audiobookshelf.app.pebble
 import android.content.Context
 import android.media.AudioManager
 import android.util.Log
+import com.audiobookshelf.app.core.CoreHost
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.server.ApiHandler
 import okhttp3.OkHttpClient
@@ -11,6 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * The primitives the shared Pebble logic (`utils/pebble/hub.js`, run by [PebbleHost]) calls, by name. This is all the native
@@ -44,6 +47,8 @@ class PebblePrimitives(private val context: Context) {
     "tts.resume" -> tts.resume(input.optString("session"))
     "tts.startNew" -> tts.startNew(input.toString())
     "device.volume" -> volume()
+    "device.boost" -> DeviceManager.deviceData.deviceSettings?.volumeBoost ?: 0
+    "device.setBoost" -> setBoost(input.optInt("db"))
     "device.adjustVolume" -> adjustVolume(input.optInt("direction"))
     "api.get" -> get(input.optString("path"))
     "api.lastLibraryId" -> context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE).getString("lastLibraryId", null)?.takeIf { it.isNotBlank() }
@@ -51,6 +56,21 @@ class PebblePrimitives(private val context: Context) {
     "local.ebookProgress" -> ebookProgress(input.optString("id"))
     "pebble.send" -> PebbleListenerService.send(input.getJSONArray("items"))
     else -> throw IllegalArgumentException("Unknown primitive $method")
+  }
+
+  private suspend fun coreCall(method: String, args: JSONObject): String? = suspendCancellableCoroutine { continuation ->
+    CoreHost.callUp("core", method, args, 10000L) { ok, json -> if (continuation.isActive) continuation.resume(if (ok) json else null) }
+  }
+
+  /**
+   * The boost is a device setting kept by the app's JavaScript core: it is saved there (the same call as the settings screen), which tells
+   * the audiobook player; read aloud follows when its next sentence is queued.
+   */
+  private suspend fun setBoost(db: Int) {
+    val data = coreCall("db.getDeviceData", JSONObject()) ?: throw IllegalStateException("The app's settings could not be read")
+    val settings = JSONObject(data).optJSONObject("deviceSettings") ?: throw IllegalStateException("The app has no device settings")
+    settings.put("volumeBoost", db.coerceIn(0, 40))
+    coreCall("db.updateDeviceSettings", settings) ?: throw IllegalStateException("The volume boost could not be saved")
   }
 
   private fun volume(): Int = (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).getStreamVolume(AudioManager.STREAM_MUSIC)

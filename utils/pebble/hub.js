@@ -25,6 +25,8 @@
  *   tts.resume(session)      opens a saved read-aloud session without the app's screen and carries on
  *   tts.startNew({ libraryItemId, localLibraryItemId, title, cfi, progress })   reads a book that was never read aloud
  *   device.volume()          -> step
+ *   device.boost()           the volume boost in dB (a device setting of the app, 0 = off)
+ *   device.setBoost(db)      the one place the boost changes: saves it, and the audiobook player and read aloud apply it
  *   device.adjustVolume(direction)   +1 or -1
  *   api.get(path)            -> { ok, json }   a request to the signed-in server
  *   api.lastLibraryId()      -> string | null
@@ -32,7 +34,7 @@
  *   local.ebookProgress(id)  -> { ebookLocation, ebookProgress } | null
  *   pebble.send(items)       items: [[keyId, type, value], ...]
  */
-import { CMD, FORMAT_ASK, KEY, KIND, LEVEL, LIST_PAGE_SIZE, MAX_LABEL_LENGTH, MAX_LIST_ROWS, MAX_SPEED, MAX_TITLE_LENGTH, MIN_SPEED, MIN_TTS_SPEED, STATE } from './protocol'
+import { BOOST_STEP_DB, CMD, FORMAT_ASK, KEY, KIND, LEVEL, LIST_PAGE_SIZE, MAX_BOOST_DB, MAX_LABEL_LENGTH, MAX_LIST_ROWS, MAX_SPEED, MAX_TITLE_LENGTH, MIN_SPEED, MIN_TTS_SPEED, STATE } from './protocol'
 
 /** Back skips to the start of the chapter being played; within this many seconds of its start it goes to the one before (like the app's player) */
 const CHAPTER_RESTART_SECONDS = 4
@@ -85,7 +87,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     [KEY.ChapterDuration.id, 'u32', s.chapterDuration || 0],
     [KEY.Kind.id, 'u8', s.kind || KIND.AUDIO],
     [KEY.Volume.id, 'u8', s.volume || 0],
-    [KEY.Speed.id, 'u16', s.speed || 0]
+    [KEY.Speed.id, 'u16', s.speed || 0],
+    [KEY.Boost.id, 'u8', s.boost || 0]
   ]
 
   const listItems = (list) => [
@@ -156,10 +159,11 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     const picked = await pick()
     const s = picked.readAloud ? ttsStatus(picked.tts) : audioStatus(picked.audio)
     s.volume = await native.device.volume()
+    s.boost = await native.device.boost()
     return s
   }
 
-  const withVolume = async (s) => ({ ...s, volume: await native.device.volume() })
+  const withVolume = async (s) => ({ ...s, volume: await native.device.volume(), boost: await native.device.boost() })
 
   /** A book is being started: the real state follows when it plays (see [awaitPlaying]) */
   const loadingStatus = async (title, kind, speed) => {
@@ -238,6 +242,12 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
       const target = chapterTarget(audio.session.chapters, Math.max(0, audio.time || 0), forward)
       if (target !== null) await native.audio.seek(target)
     }
+    return status()
+  }
+
+  async function changeBoost(step) {
+    const next = Math.min(MAX_BOOST_DB, Math.max(0, (await native.device.boost()) + step))
+    await native.device.setBoost(next)
     return status()
   }
 
@@ -417,6 +427,10 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
         return { status: await skip(true) }
       case CMD.SKIP_BACK:
         return { status: await skip(false) }
+      case CMD.BOOST_UP:
+        return { status: await changeBoost(BOOST_STEP_DB) }
+      case CMD.BOOST_DOWN:
+        return { status: await changeBoost(-BOOST_STEP_DB) }
       case CMD.CHAPTER_NEXT:
         return { status: await skipChapter(true) }
       case CMD.CHAPTER_PREV:
@@ -489,7 +503,7 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
         // A command from the watch is answered by its own message; LOADING is followed by awaitPlaying
         if (s.state === STATE.LOADING || starting) return
         const moved = Math.abs((s.position || 0) - (before.position || 0)) >= PROGRESS_STEP_SECONDS
-        if (s.state !== before.state || s.kind !== before.kind || s.title !== before.title || s.speed !== before.speed || s.chapter !== before.chapter || moved) {
+        if (s.state !== before.state || s.kind !== before.kind || s.title !== before.title || s.speed !== before.speed || s.boost !== before.boost || s.chapter !== before.chapter || moved) {
           lastWatched = s
           await send(statusItems(s))
         }

@@ -17,7 +17,8 @@ function fakeNative(overrides = {}) {
   }
   const state = {
     audio: { live: true, playing: true, time: 125, speed: 1.5, lastUpdatedAt: 100, session: { title: 'Book One', duration: 3600, chapters: [{ title: 'Intro', start: 0, end: 100 }, { title: 'Two', start: 100, end: 400 }] } },
-    tts: { live: false, playing: false, rate: 1, snapshot: null }
+    tts: { live: false, playing: false, rate: 1, snapshot: null },
+    boost: 0
   }
   const native = {
     audio: {
@@ -40,7 +41,7 @@ function fakeNative(overrides = {}) {
       resume: rec('tts.resume'),
       startNew: rec('tts.startNew', () => { state.tts.playing = true; state.tts.live = true; state.tts.snapshot = { title: 'Book B', chapter: '', chapterNumber: 0, chapterCount: 0, progress: 25, updatedAt: 1e12, chapterStart: 0, chapterEnd: 0, session: '{}' } })
     },
-    device: { volume: async () => 7, adjustVolume: rec('device.adjustVolume') },
+    device: { volume: async () => 7, boost: async () => state.boost, setBoost: rec('device.setBoost', (db) => { state.boost = db }), adjustVolume: rec('device.adjustVolume') },
     api: {
       get: async (path) => {
         calls.push(['api.get', path])
@@ -117,6 +118,22 @@ test('starting read aloud pauses the audiobook first; a closed app resumes from 
   await task
   assert.deepStrictEqual(calls.map((c) => c[0]).slice(0, 2), ['audio.pause', 'tts.resume'])
   assert.deepStrictEqual(sent.map((m) => m.State), [STATE.LOADING, STATE.PLAYING])
+})
+
+test('volume boost: steps of 5 dB between 0 and 40, shown in every status', async () => {
+  sent.length = 0
+  const { native, calls, state } = fakeNative()
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BOOST_UP))
+  await hub.handle(cmd(CMD.BOOST_UP))
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'device.setBoost'), [['device.setBoost', 5], ['device.setBoost', 10]])
+  assert.strictEqual(sent[1].Boost, 10)
+  state.boost = 40
+  await hub.handle(cmd(CMD.BOOST_UP))
+  assert.strictEqual(state.boost, 40)
+  state.boost = 0
+  await hub.handle(cmd(CMD.BOOST_DOWN))
+  assert.strictEqual(state.boost, 0)
 })
 
 test('chapter skip (audiobook): next goes to the next chapter, back restarts the chapter or goes to the one before, the ends do nothing', async () => {
