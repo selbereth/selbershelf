@@ -2,6 +2,7 @@ package com.audiobookshelf.app.tts
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.Bundle
@@ -11,6 +12,8 @@ import android.speech.tts.Voice
 import android.util.Log
 import com.audiobookshelf.app.core.CoreHost
 import com.audiobookshelf.app.core.CoreSwitch
+import com.audiobookshelf.app.device.DeviceManager
+import com.audiobookshelf.app.player.VolumeBoostManager
 import org.json.JSONObject
 import java.util.Locale
 
@@ -47,6 +50,9 @@ class TtsController(private val context: Context) {
     fun saveRate(context: Context, rate: Float) {
       context.getSharedPreferences(RATE_PREFS, Context.MODE_PRIVATE).edit().putFloat("rate", rate).apply()
     }
+
+    /** Speech is played in the boost session only when there is a boost: at 0 the engine keeps its default session, as before */
+    fun usesBoostSession(boostDb: Int): Boolean = boostDb > 0
   }
 
   /** The one way to change the reading speed: saves it, applies it to the voice and tells the app's screen */
@@ -113,6 +119,31 @@ class TtsController(private val context: Context) {
   private var needMoreSentFor = -1
   private var lastErrorAt = 0L
   private var languageWarned = false
+
+  /**
+   * The engine speaks into an audio session of its own choosing, which the volume boost cannot reach. Utterances are asked to play
+   * in this session instead while the boost is on, and the boost (the audiobook player's setting) is attached to it.
+   */
+  private val audioSessionId: Int by lazy {
+    (context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
+  }
+  private val volumeBoost = VolumeBoostManager()
+
+  /**
+   * The session to speak in, or null for the engine's default session. Reads the setting only once the device data is loaded, so it
+   * never blocks (sentences are queued on the main thread too). Called for every sentence: a changed setting applies from the next one.
+   * Must be called with lock held.
+   */
+  private fun speechSessionId(): Int? {
+    val boostDb = if (DeviceManager.isDeviceDataLoaded) DeviceManager.deviceData.deviceSettings?.volumeBoost ?: 0 else 0
+    if (!usesBoostSession(boostDb)) {
+      volumeBoost.setBoost(0)
+      return null
+    }
+    volumeBoost.setAudioSessionId(audioSessionId)
+    volumeBoost.setBoost(boostDb)
+    return audioSessionId
+  }
 
   val currentSentence: TtsSentence? get() = synchronized(lock) { store.getOrNull(cursor) }
   val bufferedCount: Int get() = synchronized(lock) { store.size - cursor }
@@ -323,7 +354,9 @@ class TtsController(private val context: Context) {
       if (useFakeEngine) {
         fakeSpeak(s)
       } else {
-        engine?.speak(s.text, TextToSpeech.QUEUE_ADD, Bundle(), utteranceKey(s.id))
+        val params = Bundle()
+        speechSessionId()?.let { params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, it) }
+        engine?.speak(s.text, TextToSpeech.QUEUE_ADD, params, utteranceKey(s.id))
       }
     }
   }
@@ -514,6 +547,7 @@ class TtsController(private val context: Context) {
       queued.clear()
       cursor = 0
       nextToQueue = 0
+      volumeBoost.release() // under the lock: refill attaches the boost to the speech session under it
     }
     engine?.stop()
     engine?.shutdown()
