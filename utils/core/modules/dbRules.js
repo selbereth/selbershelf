@@ -204,6 +204,14 @@ export function applyEbookProgress(progress, ebookLocation, ebookProgress, nowMs
   return { ...progress, lastUpdate: nowMs, ebookProgress, ebookLocation }
 }
 
+/**
+ * The newer-wins rule between a local progress and the server's: the server's replaces the local one only when its lastUpdate is
+ * newer (a tie keeps the local one). A server progress without a numeric lastUpdate cannot be compared, so it is never newer.
+ */
+export function isServerProgressNewer(local, server) {
+  return typeof server.lastUpdate === 'number' && server.lastUpdate > local.lastUpdate
+}
+
 /** LocalMediaProgress.updateFromServerMediaProgress */
 export function applyServerProgress(progress, server) {
   return {

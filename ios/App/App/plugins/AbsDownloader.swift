@@ -239,14 +239,33 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
                 
                 statusNotification["localLibraryItem"] = try? localLibraryItem.asDictionary()
                 
-                if let progress = libraryItem.userMediaProgress {
-                    let episode = downloadItem.media?.episodes.first(where: { $0.id == downloadItem.episodeId })
-                    let localMediaProgress = LocalMediaProgress(localLibraryItem: localLibraryItem!, episode: episode, progress: progress)
-                    try? localMediaProgress.save()
-                    statusNotification["localMediaProgress"] = try? localMediaProgress.asDictionary()
+                // The server progress goes to the core, which applies it with the newer-wins rule and answers with the row to show.
+                // Swift writes no progress itself (it would overwrite newer local progress).
+                guard let progress = libraryItem.userMediaProgress, let item = localLibraryItem, let progressDict = try? progress.asDictionary() else {
+                    self?.notifyListeners("onItemDownloadComplete", data: statusNotification)
+                    return
                 }
-                
-                self?.notifyListeners("onItemDownloadComplete", data: statusNotification)
+                let episode = downloadItem.media?.episodes.first(where: { $0.id == downloadItem.episodeId })
+                func jsonValue(_ value: String?) -> Any { return value ?? NSNull() }
+                let args: [String: Any] = [
+                    "id": LocalMediaProgress.getLocalMediaProgressId(localLibraryItemId: item.id, localEpisodeId: episode?.id) ?? item.id,
+                    "localLibraryItemId": item.id,
+                    "localEpisodeId": jsonValue(episode?.id),
+                    "link": [
+                        "serverConnectionConfigId": jsonValue(item.serverConnectionConfigId),
+                        "serverAddress": jsonValue(item.serverAddress),
+                        "serverUserId": jsonValue(item.serverUserId),
+                        "libraryItemId": jsonValue(item.libraryItemId),
+                        "episodeId": jsonValue(downloadItem.episodeId)
+                    ],
+                    "progress": progressDict
+                ]
+                CoreHost.shared.callUp("core", "db.applyDownloadedMediaProgress", args, timeoutMs: 10000) { ok, json in
+                    if ok, let row = CoreHost.parse(json)["localMediaProgress"] as? [String: Any] {
+                        statusNotification["localMediaProgress"] = row
+                    }
+                    self?.notifyListeners("onItemDownloadComplete", data: statusNotification)
+                }
             }
         } else {
             self.notifyListeners("onItemDownloadComplete", data: statusNotification)
