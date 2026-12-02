@@ -172,6 +172,13 @@ JSON, it never chooses, retries, merges, schedules, counts or works out times. D
 - Debug builds: `adb shell am broadcast -n <pkg>/com.audiobookshelf.app.core.CoreDebugReceiver --es action start|stop|ping|timers|cors|crash`.
 - Do not symlink `node_modules` into a worktree (Nuxt writes its cache there): clone it with `cp -Rc`.
 
+## Ownership rule
+
+- The core (`utils/core`) is the only owner of logic and state. Android, iOS and the screens only report facts and execute commands.
+- Native logic only where JS cannot do it (the Android or iOS API itself). No new fallback copies of a core decision.
+- Do not add saves or syncs of progress or sessions outside the core. `utils/ownership.test.js` (in `npm run test:js`, so in CI) fails on
+  any new hit. Existing hits are listed with a reason in `utils/ownership-allowlist.json`; the list only shrinks.
+
 ## Working style for this repo
 
 - Say what you verified and how (the command or the screenshot) and what you did not run. Do not claim a Pixel result from an
