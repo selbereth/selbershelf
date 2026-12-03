@@ -122,23 +122,33 @@ class TtsService : Service() {
   /** Paused by a temporary focus loss (a call, a navigation prompt): resume when it is given back (Kotlin path only) */
   private var resumeOnFocusGain = false
 
+  /** The core-owned read-aloud was playing when a temporary focus loss paused it: the focus coming back is reported (once) */
+  private var readAloudPausedByFocus = false
+
   private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
     when (change) {
       AudioManager.AUDIOFOCUS_LOSS -> {
         resumeOnFocusGain = false
+        readAloudPausedByFocus = false
         if (isSpeaking()) pauseSpeech("focus")
       }
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
         if (isSpeaking()) {
           resumeOnFocusGain = true
+          readAloudPausedByFocus = readAloud?.playing == true
           pauseSpeech("focus")
         }
       }
       AudioManager.AUDIOFOCUS_GAIN -> {
-        // The core-owned path does not resume by itself: the core is told the pause and decides (no focus-gain event in the contract)
+        // Kotlin path: resumes what the transient loss paused (as before). Core-owned path: no resume here; the focus coming back
+        // is reported to the core as readAloud.focusGained, and the core decides whether to play again.
         if (resumeOnFocusGain) {
           resumeOnFocusGain = false
           controller?.play()
+        }
+        if (readAloudPausedByFocus) {
+          readAloudPausedByFocus = false
+          ReadAloudEvents.focusGained()
         }
       }
     }
@@ -290,6 +300,7 @@ class TtsService : Service() {
   /** The core said restart: drops what the queue had, speaks from the sentence and plays (with audio focus) */
   fun readAloudRestart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean) {
     val queue = readAloud ?: return
+    readAloudPausedByFocus = false
     if (!requestFocus()) {
       ReadAloudEvents.error("Could not get audio focus")
       queue.pause(null)
@@ -304,6 +315,7 @@ class TtsService : Service() {
 
   fun readAloudPlay(rate: Float) {
     val queue = readAloud ?: return
+    readAloudPausedByFocus = false
     if (!requestFocus()) {
       ReadAloudEvents.error("Could not get audio focus")
       queue.pause(null)
@@ -313,10 +325,17 @@ class TtsService : Service() {
   }
 
   fun readAloudPause() {
+    readAloudPausedByFocus = false
     readAloud?.pause(null)
   }
 
+  /** The core's chapter sleep: pause before sentence [id] (null cancels). See ReadAloudQueue.pauseBefore */
+  fun readAloudPauseBefore(id: Int?) {
+    readAloud?.pauseBefore(id)
+  }
+
   fun readAloudStop() {
+    readAloudPausedByFocus = false
     readAloud?.stop()
     stopForCore()
   }

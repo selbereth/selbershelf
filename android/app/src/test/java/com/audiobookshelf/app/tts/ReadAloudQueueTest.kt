@@ -149,4 +149,63 @@ class ReadAloudQueueTest {
     q.engineReady()
     assertEquals(listOf("text 1"), late.spoken.map { it.second })
   }
+
+  @Test fun restartKeepsTheSentencesBeforeTheStartAsHistoryAndDoesNotSpeakThem() {
+    queue.restart(1f, null, null, s(1, 2, 3, 4), 3, false)
+    assertEquals(listOf("text 3", "text 4"), speech.spoken.map { it.second })
+    assertEquals(2, queue.historyCount)
+    assertEquals(2, queue.queuedCount)
+  }
+
+  @Test fun pauseBeforeStopsBeforeTheSentenceAndReportsTheSleep() {
+    queue.restart(1f, null, null, s(1, 2, 3, 4), null, false)
+    queue.pauseBefore(3)
+    // Sentences 1 and 2 are spoken again from the cut, 3 is not handed over
+    assertEquals(listOf("text 1", "text 2", "text 3", "text 4", "text 1", "text 2"), speech.spoken.map { it.second })
+    speech.callbacks?.onDone(utteranceOf(1))
+    assertTrue(queue.playing)
+    speech.callbacks?.onDone(utteranceOf(2))
+    assertFalse(queue.playing)
+    assertEquals("state false sleep", recorder.events.last())
+    assertEquals(2, queue.queuedCount)
+  }
+
+  @Test fun pauseBeforeTheFirstSentencePausesAtOnce() {
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    queue.pauseBefore(1)
+    assertFalse(queue.playing)
+    assertEquals("state false sleep", recorder.events.last())
+    assertEquals(2, queue.queuedCount)
+  }
+
+  @Test fun playAfterThePauseBeforeSpeaksTheSentenceAndTheRest() {
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    queue.pauseBefore(2)
+    speech.callbacks?.onDone(utteranceOf(1))
+    assertFalse(queue.playing)
+    val before = speech.spoken.size
+    queue.play(1f)
+    // The pause was taken once: the sentence it waited for is spoken now
+    assertEquals(listOf("text 2"), speech.spoken.drop(before).map { it.second })
+    assertTrue(queue.playing)
+  }
+
+  @Test fun pauseBeforeNullCancelsIt() {
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    queue.pauseBefore(2)
+    queue.pauseBefore(null)
+    speech.callbacks?.onDone(utteranceOf(1))
+    assertTrue(queue.playing)
+    assertEquals("text 2", speech.spoken.last().second)
+    assertFalse(recorder.events.contains("state false sleep"))
+  }
+
+  @Test fun restartClearsAPauseBefore() {
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    queue.pauseBefore(2)
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    speech.callbacks?.onDone(utteranceOf(1))
+    assertTrue(queue.playing)
+    assertFalse(recorder.events.contains("state false sleep"))
+  }
 }

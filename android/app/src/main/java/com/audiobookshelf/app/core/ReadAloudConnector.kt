@@ -43,6 +43,11 @@ class ReadAloudConnector(private val context: Context) : Connector {
         val rate = args.optDouble("rate", 1.0).toFloat()
         onService(reply, "no read-aloud session") { it.readAloudPlay(rate) }
       }
+      "pauseBefore" -> {
+        // null cancels; a pause for a sentence of a session that is not running is an error (the core logs it)
+        val id = if (args.isNull("id")) null else args.getInt("id")
+        onService(reply, if (id == null) null else "no read-aloud session") { it.readAloudPauseBefore(id) }
+      }
       "pause" -> onService(reply, null) { it.readAloudPause() }
       "stop" -> onService(reply, null) { it.readAloudStop() }
       else -> reply(false, "unknown readAloud.$method")
@@ -118,6 +123,9 @@ object ReadAloudEvents {
   fun error(message: String) = CoreHost.emit("readAloud", "error", JSONObject().put("message", message))
 
   fun ended() = CoreHost.emit("readAloud", "ended", JSONObject())
+
+  /** Audio focus is back after a transient loss that paused the read-aloud (a call, a prompt). Nothing is resumed natively */
+  fun focusGained() = CoreHost.emit("readAloud", "focusGained", JSONObject())
 
   fun mediaKey(keyCode: Int) = CoreHost.emit("readAloud", "mediaKey", JSONObject().put("keyCode", keyCode))
 }
