@@ -1,7 +1,7 @@
 /**
- * The read-aloud session the screens use. Two owners have the same interface: ttsSession.js (the screen, the old path) and
- * coreSession.js (the core, switch system.flags coreRead). The choice is made once, at start (plugins/core.client.js calls
- * chooseReadAloud): with the switch off nothing changes, every call goes to ttsSession.js as before.
+ * The read-aloud session the screens use. Two owners have the same interface: ttsSession.js (the screen's own session, the old JS
+ * path, still used on iOS and in the browser) and coreSession.js (the core). The choice is made once, at start (plugins/core.client.js
+ * calls chooseReadAloud): Android always has the core (its read-aloud is the core's, there is no switch); the others keep ttsSession.js.
  */
 import legacy from './ttsSession'
 import { createCoreSession } from './coreSession'
@@ -66,25 +66,19 @@ export function resetReadAloudChoice() {
 }
 
 /**
- * Asks the core for the switch and, when it is on, makes the core the owner. Any failure (no core, no answer) keeps the old path.
- * @param {{ callCore: Function, onCore: Function, log?: Function, timeoutMs?: number }} deps
+ * Makes the core the owner on Android. Elsewhere (iOS, the browser) the screen keeps its own session until the core has read-aloud there.
+ * @param {{ platform: string, callCore: Function, onCore: Function, log?: Function }} deps
  * @returns {Promise<boolean>} true when the core owns read-aloud
  */
-export async function chooseReadAloud({ callCore, onCore, log = () => {}, timeoutMs = 5000 }) {
+export async function chooseReadAloud({ platform, callCore, onCore, log = () => {} }) {
   if (chosen) return current !== legacy
   chosen = true
-  try {
-    const answer = await Promise.race([
-      callCore('readAloud.switch', {}, timeoutMs),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('no answer')), timeoutMs))
-    ])
-    if (answer?.on !== true) return false
-    current = createCoreSession({ callCore, onCore, log })
-    return true
-  } catch (e) {
-    log('readAloud: the core does not answer the switch, the screen keeps its own read-aloud: ' + (e && e.message))
+  if (platform !== 'android') {
+    log('readAloud: ' + platform + ' keeps the screen session (the core does not own read-aloud there yet)')
     return false
   }
+  current = createCoreSession({ callCore, onCore, log })
+  return true
 }
 
 export default session

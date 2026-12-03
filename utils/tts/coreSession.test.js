@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert'
 import { createCoreSession, QUIET_MS } from './coreSession.js'
-import { chooseReadAloud, resetReadAloudChoice } from './readAloudSession.js'
+import { chooseReadAloud, resetReadAloudChoice, usesCore } from './readAloudSession.js'
 import { state as ttsState, mutations } from '../../store/tts.js'
 
 let passed = 0
@@ -283,21 +283,20 @@ await test('history comes from the core: the reader reads it and marks jumps the
   assert.deepStrictEqual(mark.args, { itemId: 's1', name: 'Jump', cfi: 'epubcfi(/6/9)', progress: 0.3 })
 })
 
-await test('a switch that is off keeps the screen as it was; a switch that is on makes the core the owner', async () => {
+await test('Android has the core as the owner, with no switch to ask; iOS and the browser keep the screen session', async () => {
   resetReadAloudChoice()
-  const off = makeCore({ 'readAloud.switch': { on: false } })
-  assert.strictEqual(await chooseReadAloud({ callCore: off.callCore, onCore: off.onCore }), false)
+  const android = makeCore({})
+  assert.strictEqual(await chooseReadAloud({ platform: 'android', callCore: android.callCore, onCore: android.onCore }), true)
+  assert.strictEqual(usesCore(), true)
+  assert.ok(!android.calls.some((c) => c.method === 'readAloud.switch'), 'the switch is not asked any more')
   resetReadAloudChoice()
-  const on = makeCore({ 'readAloud.switch': { on: true } })
-  assert.strictEqual(await chooseReadAloud({ callCore: on.callCore, onCore: on.onCore, timeoutMs: 1000 }), true)
-})
-
-await test('a core that does not answer the switch keeps the screen', async () => {
+  const ios = makeCore({})
+  assert.strictEqual(await chooseReadAloud({ platform: 'ios', callCore: ios.callCore, onCore: ios.onCore }), false)
+  assert.strictEqual(usesCore(), false)
   resetReadAloudChoice()
-  const dead = async () => {
-    throw new Error('no core')
-  }
-  assert.strictEqual(await chooseReadAloud({ callCore: dead, onCore: async () => () => {}, timeoutMs: 1000 }), false)
+  const web = makeCore({})
+  assert.strictEqual(await chooseReadAloud({ platform: 'web', callCore: web.callCore, onCore: web.onCore }), false)
+  assert.ok(web.calls.length === 0 && ios.calls.length === 0, 'no core call on iOS or the browser')
 })
 
 await test('a word of the sentence being read reaches the store; a clear (id null) clears it; a word of another sentence is dropped', async () => {
