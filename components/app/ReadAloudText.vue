@@ -18,6 +18,7 @@
 
 <script>
 import { AbsTts } from '@/plugins/capacitor'
+import readAloudSession, { usesCore } from '@/utils/tts/readAloudSession'
 import { KeepAwake } from '@capacitor-community/keep-awake'
 
 const BEFORE = 10 // sentences kept above the current one: the previous ones stay on screen while the current one is mid-card
@@ -107,7 +108,7 @@ export default {
       // Where the current sentence is on screen now: kept the same when the text is replaced
       const visual = this.cur ? this.cur.top - this.y : null
       try {
-        const result = this.tts.restored ? { sentences: this.tts.previewItems || [] } : await AbsTts.getWindow({ before: BEFORE, after: AFTER })
+        const result = this.tts.restored ? { sentences: this.tts.previewItems || [] } : usesCore() ? await readAloudSession.getWindow({ before: BEFORE, after: AFTER }) : await AbsTts.getWindow({ before: BEFORE, after: AFTER })
         // Play was just pressed on a restored session: the speech engine has no text yet, so what is shown stays until the first sentence
         if (!result.sentences?.length && this.items.length) return
         this.items = result.sentences || []

@@ -94,6 +94,7 @@ function fakeNative({ coreRead = true, failCalls = [] } = {}) {
       if (method === 'stop') native.queue = []
       return {}
     },
+    serve: () => {},
     on: (c, e, h) => {
       handlers.set(c + '/' + e, h)
       return () => handlers.delete(c + '/' + e)

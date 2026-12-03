@@ -379,9 +379,9 @@ export default {
       this.initWatchVolume()
       this.initKeepScreenAwake()
     },
-    clickHistoryBtn() {
+    async clickHistoryBtn() {
       this.hideToolbar()
-      this.historyEvents = this.$refs.readerComponent?.getHistory?.() || []
+      this.historyEvents = (await this.$refs.readerComponent?.getHistory?.()) || []
       this.showHistoryModal = true
     },
     goToHistory(cfi) {

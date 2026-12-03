@@ -12,7 +12,7 @@
 import { AbsAudioPlayer, AbsLogger, onCore } from '@/plugins/capacitor'
 import { Dialog } from '@capacitor/dialog'
 import CellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
-import ttsSession from '@/utils/tts/ttsSession'
+import ttsSession from '@/utils/tts/readAloudSession'
 
 export default {
   data() {
