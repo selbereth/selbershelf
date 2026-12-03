@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.audiobookshelf.app.data.Book
+import com.audiobookshelf.app.data.AudioTrack
+import com.audiobookshelf.app.data.BookChapter
 import com.audiobookshelf.app.data.BookMetadata
 import com.audiobookshelf.app.data.EBookFile
 import com.audiobookshelf.app.data.FileMetadata
@@ -122,6 +124,14 @@ class CoreDebugReceiver : BroadcastReceiver() {
       // Read-aloud e2e (debug only, no server): registers an EPUB the app can read as a downloaded local book with no server connection.
       //   --es path <file, default /data/local/tmp/read-e2e-long.epub> --es id <item id, default debug-epub-book> --es title <title>
       // The file is copied into the app's files dir and the item is saved through DbManager (the store the core's db reads)
+      // Watch e2e (debug only, no server): a local audiobook, one audio file with chapters, saved as a downloaded book.
+      //   --es path <audio file> --es id <local-id> --es title <title> --ef duration <seconds>
+      //   --es chapters "Title|start|end;Title|start|end" (seconds)
+      "importAudio" -> try {
+        importAudio(app, intent.getStringExtra("path") ?: "", intent.getStringExtra("id") ?: "local-debug-audio-book", intent.getStringExtra("title") ?: "Debug Audio", intent.getFloatExtra("duration", 0f).toDouble(), intent.getStringExtra("chapters") ?: "")
+      } catch (e: Throwable) {
+        Log.e("CoreDebug", "importAudio failed: ${e.message}", e)
+      }
       "importBook" -> try {
         importBook(app, intent.getStringExtra("path") ?: DEBUG_EPUB, intent.getStringExtra("id") ?: DEBUG_BOOK_ID, intent.getStringExtra("title") ?: "Debug EPUB")
       } catch (e: Throwable) {
@@ -228,6 +238,31 @@ private fun importBook(app: android.content.Context, path: String, id: String, t
   val item = LocalLibraryItem(id, "", dir.absolutePath, target.absolutePath, uri, false, "book", book, mutableListOf(file), null, null, true, DEBUG_LOCAL_CONFIG, null, null, null)
   DeviceManager.dbManager.saveLocalLibraryItem(item)
   Log.i("CoreDebug", "importBook saved id=$id title=$title bytes=$size file=${target.absolutePath}")
+}
+
+/** Debug only: copies the audio file into the app's files dir and saves it as a downloaded audiobook with chapters, no server. Same shape as FolderScanner's local tracks. */
+private fun importAudio(app: android.content.Context, path: String, id: String, title: String, duration: Double, chapters: String) {
+  DbManager.initialize(app)
+  val dir = File(app.filesDir, "debug-books").apply { mkdirs() }
+  val source = File(path)
+  val target = File(dir, "$id.${source.extension.ifEmpty { "m4a" }}")
+  source.copyTo(target, overwrite = true)
+  val uri = Uri.fromFile(target).toString()
+  val size = target.length()
+  val mime = if (target.extension == "mp3") "audio/mpeg" else "audio/mp4"
+  val fileId = "$id-audio"
+  val fileMeta = FileMetadata(target.name, target.extension, target.absolutePath, "debug-books/${target.name}", size)
+  val track = AudioTrack(0, 0.0, duration, target.name, uri, mime, fileMeta, true, fileId, 0)
+  val list = chapters.split(";").filter { it.isNotBlank() }.mapIndexed { i, c ->
+    val parts = c.split("|")
+    BookChapter(i, parts[1].toDouble(), parts[2].toDouble(), parts[0])
+  }
+  val metadata = BookMetadata(title, null, mutableListOf(), null, mutableListOf(), null, null, null, null, null, null, "en", false, null, null, null, null, null)
+  val book = Book(metadata, null, listOf(), null, list, mutableListOf(track), null, size, duration, 1)
+  val file = LocalFile(fileId, target.name, uri, dir.absolutePath, target.absolutePath, mime, size)
+  val item = LocalLibraryItem(id, "", dir.absolutePath, target.absolutePath, uri, false, "book", book, mutableListOf(file), null, null, true, DEBUG_LOCAL_CONFIG, null, null, null)
+  DeviceManager.dbManager.saveLocalLibraryItem(item)
+  Log.i("CoreDebug", "importAudio saved id=$id title=$title chapters=${list.size} duration=$duration bytes=$size")
 }
 
 /** Debug only: the saved state of a read-aloud book, to logcat (CoreDebug): progress row, session record, speed, history */
