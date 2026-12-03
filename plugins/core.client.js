@@ -4,6 +4,7 @@ import { Dialog } from '@capacitor/dialog'
 import { callCore, onCore } from './capacitor/AbsCore'
 import { startUiClient } from './coreUiClient'
 import { chooseReadAloud } from '@/utils/tts/readAloudSession'
+import { importOldReadAloud } from '@/utils/tts/readAloudImport'
 import { runOldDataPrompt } from './oldDataPrompt'
 
 /**
@@ -18,6 +19,8 @@ export default async function ({ store }) {
   const result = await startUiClient({ callCore, onCore, commit: (mutation, payload) => store.commit(mutation, payload) })
   // Read-aloud: the core owns it only when its switch (coreRead) is on; else the screen's own session, as before. Before the layout mounts
   await chooseReadAloud({ callCore, onCore, log: (m) => console.log('[readAloud] ' + m) })
+  // The old read-aloud values of the WebView (session, speed, history) go to the core once. Not awaited: the app does not wait for it
+  importOldReadAloud({ callCore }).catch((e) => console.log('[readAloud] import of the old data failed: ' + e))
   window.__coreUiStart = { helloAttempts: result.helloAttempts, hello: !!result.hello, cleaned: !!result.cleaned, mirror: result.mirror } // read by the iOS DEBUG probe
   // iOS: the Realm file and download folders the app used before the store move. Asked once (oldDataPrompt.js); Settings can ask again.
   // Not awaited: the question waits for the user, and the app must not wait for it to start

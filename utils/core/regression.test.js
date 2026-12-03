@@ -74,7 +74,15 @@ async function startWith(flags) {
 const allOff = Object.fromEntries(Object.keys(androidDefaults).map((k) => [k, false]))
 const { calls: offCalls } = await startWith(allOff)
 console.log('      calls after start with all switches off: ' + JSON.stringify(offCalls.map((s) => s.c + '.' + s.m)))
-assert.deepStrictEqual(offCalls, [], 'with every switch off nothing but the switch reads is sent')
+// The one-time import of the old read-aloud data (readAloudImport.js) reads its marker and the Android snapshot and speed at start,
+// with the switches off too (the watch can start a book with no screen). Those reads are the only exception; they stop once imported
+const isImportRead = (s) => {
+  if (s.c === 'tts' && (s.m === 'getSnapshot' || s.m === 'getRate')) return true
+  if (s.c !== 'store' || s.m !== 'get') return false
+  const a = JSON.parse(s.a)
+  return a.collection === 'readAloud' && String(a.key).startsWith('import.')
+}
+assert.deepStrictEqual(offCalls.filter((s) => !isImportRead(s)), [], 'with every switch off nothing but the switch reads (and the one-time import reads) is sent')
 console.log('ok    with every switch off the core sends nothing but the switch reads')
 
 // --- 3. Android's defaults: the core takes over, cast stays with Kotlin

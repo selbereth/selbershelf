@@ -2,6 +2,7 @@ package com.audiobookshelf.app.core
 
 import android.os.Handler
 import android.os.Looper
+import com.audiobookshelf.app.tts.TtsController
 import com.audiobookshelf.app.tts.TtsService
 import com.audiobookshelf.app.tts.TtsSnapshot
 import org.json.JSONObject
@@ -37,6 +38,12 @@ class TtsConnector : Connector {
         val context = CoreHost.appContext()
         val session = context?.let { TtsSnapshot.load(it)?.session?.ifEmpty { null } }
         reply(true, JSONObject().put("session", session ?: JSONObject.NULL).toString())
+      }
+      // The saved reading speed (TtsController.savedRate, 0 when never set): the core imports it once (readAloudImport.js)
+      "getRate" -> {
+        val context = CoreHost.appContext()
+        val rate = context?.let { TtsController.savedRate(it) } ?: 0f
+        reply(true, JSONObject().put("rate", rate.toDouble()).toString())
       }
       // The core's read-aloud progress while the screen is frozen (utils/core/modules/ttsProgress.js): the cfi and when it was saved
       // go into the stored session, so the watch resumes there. Nothing is changed when no snapshot is stored
