@@ -119,6 +119,7 @@ object TtsHeadless {
     }
     override fun onError(code: String, message: String) = toJs("error", JSONObject().put("code", code).put("message", message))
     override fun onWord(id: Int, start: Int, end: Int) {}
+    override fun onSkipChapter(direction: Int) = toJs("skipChapter", JSONObject().put("direction", direction))
   }
 
   private fun sentences(array: JSONArray?): List<TtsSentence> {

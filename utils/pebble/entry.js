@@ -30,6 +30,7 @@ const native = {
     playPause: primitive('audio.playPause'),
     pause: primitive('audio.pause'),
     jump: (forward) => primitive('audio.jump')({ forward }),
+    seek: (seconds) => primitive('audio.seek')({ seconds }),
     setSpeed: (speed) => primitive('audio.setSpeed')({ speed }),
     start: primitive('audio.start'),
     awaitPlaying: primitive('audio.awaitPlaying')
@@ -39,12 +40,15 @@ const native = {
     playPause: primitive('tts.playPause'),
     pause: primitive('tts.pause'),
     skip: (forward) => primitive('tts.skip')({ forward }),
+    skipChapter: (forward) => primitive('tts.skipChapter')({ forward }),
     setRate: (rate) => primitive('tts.setRate')({ rate }),
     resume: (session) => primitive('tts.resume')({ session }),
     startNew: primitive('tts.startNew')
   },
   device: {
     volume: primitive('device.volume'),
+    boost: primitive('device.boost'),
+    setBoost: (db) => primitive('device.setBoost')({ db }),
     adjustVolume: (direction) => primitive('device.adjustVolume')({ direction })
   },
   api: {

@@ -17,7 +17,8 @@ function fakeNative(overrides = {}) {
   }
   const state = {
     audio: { live: true, playing: true, time: 125, speed: 1.5, lastUpdatedAt: 100, session: { title: 'Book One', duration: 3600, chapters: [{ title: 'Intro', start: 0, end: 100 }, { title: 'Two', start: 100, end: 400 }] } },
-    tts: { live: false, playing: false, rate: 1, snapshot: null }
+    tts: { live: false, playing: false, rate: 1, snapshot: null },
+    boost: 0
   }
   const native = {
     audio: {
@@ -25,6 +26,7 @@ function fakeNative(overrides = {}) {
       playPause: rec('audio.playPause', {}),
       pause: rec('audio.pause'),
       jump: rec('audio.jump'),
+      seek: rec('audio.seek'),
       setSpeed: rec('audio.setSpeed', (v) => { state.audio.speed = v }),
       start: rec('audio.start', {}),
       awaitPlaying: rec('audio.awaitPlaying', { playing: true })
@@ -34,11 +36,12 @@ function fakeNative(overrides = {}) {
       playPause: rec('tts.playPause'),
       pause: rec('tts.pause'),
       skip: rec('tts.skip'),
+      skipChapter: rec('tts.skipChapter'),
       setRate: rec('tts.setRate', (v) => { state.tts.rate = v }),
       resume: rec('tts.resume'),
       startNew: rec('tts.startNew', () => { state.tts.playing = true; state.tts.live = true; state.tts.snapshot = { title: 'Book B', chapter: '', chapterNumber: 0, chapterCount: 0, progress: 25, updatedAt: 1e12, chapterStart: 0, chapterEnd: 0, session: '{}' } })
     },
-    device: { volume: async () => 7, adjustVolume: rec('device.adjustVolume') },
+    device: { volume: async () => 7, boost: async () => state.boost, setBoost: rec('device.setBoost', (db) => { state.boost = db }), adjustVolume: rec('device.adjustVolume') },
     api: {
       get: async (path) => {
         calls.push(['api.get', path])
@@ -115,6 +118,59 @@ test('starting read aloud pauses the audiobook first; a closed app resumes from 
   await task
   assert.deepStrictEqual(calls.map((c) => c[0]).slice(0, 2), ['audio.pause', 'tts.resume'])
   assert.deepStrictEqual(sent.map((m) => m.State), [STATE.LOADING, STATE.PLAYING])
+})
+
+test('volume boost: steps of 5 dB between 0 and 40, shown in every status', async () => {
+  sent.length = 0
+  const { native, calls, state } = fakeNative()
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BOOST_UP))
+  await hub.handle(cmd(CMD.BOOST_UP))
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'device.setBoost'), [['device.setBoost', 5], ['device.setBoost', 10]])
+  assert.strictEqual(sent[1].Boost, 10)
+  state.boost = 40
+  await hub.handle(cmd(CMD.BOOST_UP))
+  assert.strictEqual(state.boost, 40)
+  state.boost = 0
+  await hub.handle(cmd(CMD.BOOST_DOWN))
+  assert.strictEqual(state.boost, 0)
+})
+
+test('chapter skip (audiobook): next goes to the next chapter, back restarts the chapter or goes to the one before, the ends do nothing', async () => {
+  const run = async (time, command) => {
+    const { native, calls, state } = fakeNative()
+    state.audio.time = time
+    state.audio.session.chapters = [{ title: 'One', start: 0, end: 100 }, { title: 'Two', start: 100, end: 400 }, { title: 'Three', start: 400, end: 900 }]
+    await createHub(native).handle(cmd(command))
+    return calls.filter((c) => c[0] === 'audio.seek' || c[0] === 'audio.jump').map((c) => c.join(' '))
+  }
+  assert.deepStrictEqual(await run(125, CMD.CHAPTER_NEXT), ['audio.seek 400'])
+  assert.deepStrictEqual(await run(50, CMD.CHAPTER_NEXT), ['audio.seek 100'])
+  assert.deepStrictEqual(await run(500, CMD.CHAPTER_NEXT), []) // the last chapter: nowhere to go
+  assert.deepStrictEqual(await run(125, CMD.CHAPTER_PREV), ['audio.seek 100']) // 25 s in: back to its start
+  assert.deepStrictEqual(await run(102, CMD.CHAPTER_PREV), ['audio.seek 0']) // just begun: the chapter before
+  assert.deepStrictEqual(await run(3, CMD.CHAPTER_PREV), ['audio.seek 0']) // the first chapter: its own start
+  const { native, calls, state } = fakeNative()
+  state.audio.session.chapters = []
+  await createHub(native).handle(cmd(CMD.CHAPTER_NEXT))
+  assert.ok(!calls.find((c) => c[0] === 'audio.seek')) // a book without chapters: nothing
+})
+
+test('chapter skip (read aloud): the session skips, only when it is running; the audiobook is left alone', async () => {
+  sent.length = 0
+  const { native, calls, state } = fakeNative()
+  state.audio.playing = false
+  state.tts = { live: true, playing: true, rate: 1, snapshot: { title: 'Epub', chapter: 'c', chapterNumber: 2, chapterCount: 9, progress: 12, updatedAt: 1e12, chapterStart: 10, chapterEnd: 20, session: '{}' } }
+  native.tts.state = async () => state.tts
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.CHAPTER_NEXT))
+  await hub.handle(cmd(CMD.CHAPTER_PREV))
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'tts.skipChapter'), [['tts.skipChapter', true], ['tts.skipChapter', false]])
+  assert.ok(!calls.find((c) => c[0] === 'audio.seek' || c[0] === 'audio.jump'))
+  state.tts.live = false
+  calls.length = 0
+  await hub.handle(cmd(CMD.CHAPTER_NEXT))
+  assert.ok(!calls.find((c) => c[0] === 'tts.skipChapter')) // not running: skipping has no meaning
 })
 
 test('browse: shelves, books, long labels cut, series and unplayable shelves left out, downloads last', async () => {

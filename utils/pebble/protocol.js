@@ -27,7 +27,8 @@ export const KEY = {
   ListStart: { id: 16, type: 'u8' },
   ArgShelf: { id: 17, type: 'u8' }, // watch to phone
   ArgItem: { id: 18, type: 'u8' },
-  ArgFormat: { id: 19, type: 'u8' }
+  ArgFormat: { id: 19, type: 'u8' },
+  Boost: { id: 20, type: 'u8' } // the volume boost in dB (0 = off)
 }
 
 export const CMD = {
@@ -40,7 +41,11 @@ export const CMD = {
   SPEED_UP: 6,
   SPEED_DOWN: 7,
   BROWSE: 8, // a page of a list: ListLevel, ArgShelf (books) and ArgItem (first row wanted)
-  START_BOOK: 9 // ArgShelf, ArgItem, ArgFormat: start it, or answer with the formats to pick from
+  START_BOOK: 9, // ArgShelf, ArgItem, ArgFormat: start it, or answer with the formats to pick from
+  CHAPTER_NEXT: 10, // the start of the next chapter (of the book, or of the read-aloud's EPUB)
+  CHAPTER_PREV: 11, // the start of this chapter, or of the previous one when it has only just begun
+  BOOST_UP: 12, // the volume boost (audiobook and read aloud alike) one step up
+  BOOST_DOWN: 13
 }
 
 export const STATE = { NOTHING_TO_PLAY: 0, PAUSED: 1, PLAYING: 2, LOADING: 3, ERROR: 4 }
@@ -56,6 +61,10 @@ export const LIST_PAGE_SIZE = 5
 export const MAX_LIST_ROWS = 30
 export const MAX_LABEL_LENGTH = 34
 export const MAX_TITLE_LENGTH = 60
+
+/** The volume boost goes in steps of this many dB, up to the app's own top step */
+export const BOOST_STEP_DB = 5
+export const MAX_BOOST_DB = 40
 
 export const MIN_SPEED = 0.5
 /** Read aloud (the speech engine) can go much slower than the audiobook player */

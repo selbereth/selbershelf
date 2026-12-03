@@ -28,6 +28,8 @@ class TtsController(private val context: Context) {
     fun onWord(id: Int, start: Int, end: Int) {}
     /** The reading speed was changed (by the app's screen, the Pebble watch or anything else) */
     fun onRate(rate: Float) {}
+    /** The Pebble watch asked for the next ([direction] 1) or the previous (-1) chapter: only the session's JavaScript knows where they are */
+    fun onSkipChapter(direction: Int) {}
   }
 
   companion object {
@@ -45,6 +47,11 @@ class TtsController(private val context: Context) {
 
     /** Speech is played in the boost session only when there is a boost: at 0 the engine keeps its default session, as before */
     fun usesBoostSession(boostDb: Int): Boolean = boostDb > 0
+  }
+
+  /** A chapter skip from outside the screen (the watch): handed to whoever runs the session's JavaScript */
+  fun requestChapterSkip(forward: Boolean) {
+    listener?.onSkipChapter(if (forward) 1 else -1)
   }
 
   /** The one way to change the reading speed: saves it, applies it to the voice and tells the app's screen */

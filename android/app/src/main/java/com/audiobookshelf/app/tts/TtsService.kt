@@ -194,6 +194,7 @@ class TtsService : Service() {
       eventListener?.onSleepTimer(remainingMs, running, atChapterEnd)
     }
     override fun onWord(id: Int, start: Int, end: Int) { eventListener?.onWord(id, start, end) }
+    override fun onSkipChapter(direction: Int) { eventListener?.onSkipChapter(direction) }
     override fun onEnded() {
       mainHandler.post {
         releaseResources()

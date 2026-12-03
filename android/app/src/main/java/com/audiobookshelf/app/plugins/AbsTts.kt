@@ -49,6 +49,9 @@ class AbsTts : Plugin() {
     override fun onRate(rate: Float) {
       notifyListeners("rate", JSObject().put("rate", rate.toString().toDouble()))
     }
+    override fun onSkipChapter(direction: Int) {
+      notifyListeners("skipChapter", JSObject().put("direction", direction))
+    }
     override fun onError(code: String, message: String) {
       notifyListeners("error", JSObject().put("code", code).put("message", message))
     }

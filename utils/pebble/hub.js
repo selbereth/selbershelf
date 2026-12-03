@@ -11,6 +11,7 @@
  *   audio.playPause()        -> { loading?, title?, error? }   toggles; with nothing healthy loaded it loads the book played last
  *   audio.pause()
  *   audio.jump(forward)      the app's own skip amounts
+ *   audio.seek(seconds)      to this time in the book (chapter skips are worked out here, from `session.chapters`)
  *   audio.setSpeed(speed)    the one place the audiobook speed changes: saves it and tells the app's screen
  *   audio.start({ libraryItemId, localLibraryItemId }) -> { loading?, error? }   from the download when there is one
  *   audio.awaitPlaying()     -> { playing, error? }   waits for a started book to really play (platform workarounds live here)
@@ -19,10 +20,13 @@
  *   tts.playPause()          the running read-aloud service toggles
  *   tts.pause()
  *   tts.skip(forward)
+ *   tts.skipChapter(forward) the read-aloud session's own chapter skip (it alone knows where the EPUB's chapters are)
  *   tts.setRate(rate)        the one place the reading speed changes: saves it, applies it and tells the app's screen
  *   tts.resume(session)      opens a saved read-aloud session without the app's screen and carries on
  *   tts.startNew({ libraryItemId, localLibraryItemId, title, cfi, progress, lastUpdate })   reads a book that was never read aloud
  *   device.volume()          -> step
+ *   device.boost()           the volume boost in dB (a device setting of the app, 0 = off)
+ *   device.setBoost(db)      the one place the boost changes: saves it, and the audiobook player and read aloud apply it
  *   device.adjustVolume(direction)   +1 or -1
  *   api.get(path)            -> { ok, json }   a request to the signed-in server
  *   api.lastLibraryId()      -> string | null
@@ -30,8 +34,10 @@
  *   local.ebookProgress(id)  -> { ebookLocation, ebookProgress } | null
  *   pebble.send(items)       items: [[keyId, type, value], ...]
  */
-import { CMD, FORMAT_ASK, KEY, KIND, LEVEL, LIST_PAGE_SIZE, MAX_LABEL_LENGTH, MAX_LIST_ROWS, MAX_SPEED, MAX_TITLE_LENGTH, MIN_SPEED, MIN_TTS_SPEED, STATE } from './protocol'
+import { BOOST_STEP_DB, CMD, FORMAT_ASK, KEY, KIND, LEVEL, LIST_PAGE_SIZE, MAX_BOOST_DB, MAX_LABEL_LENGTH, MAX_LIST_ROWS, MAX_SPEED, MAX_TITLE_LENGTH, MIN_SPEED, MIN_TTS_SPEED, STATE } from './protocol'
 
+/** Back skips to the start of the chapter being played; within this many seconds of its start it goes to the one before (like the app's player) */
+const CHAPTER_RESTART_SECONDS = 4
 const PROGRESS_STEP_SECONDS = 20 // the bar on the watch moves in steps of this size
 const HELLO_DEDUPE_MS = 2000
 const TTS_WAIT_SECONDS = 45
@@ -81,7 +87,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     [KEY.ChapterDuration.id, 'u32', s.chapterDuration || 0],
     [KEY.Kind.id, 'u8', s.kind || KIND.AUDIO],
     [KEY.Volume.id, 'u8', s.volume || 0],
-    [KEY.Speed.id, 'u16', s.speed || 0]
+    [KEY.Speed.id, 'u16', s.speed || 0],
+    [KEY.Boost.id, 'u8', s.boost || 0]
   ]
 
   const listItems = (list) => [
@@ -152,10 +159,11 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     const picked = await pick()
     const s = picked.readAloud ? ttsStatus(picked.tts) : audioStatus(picked.audio)
     s.volume = await native.device.volume()
+    s.boost = await native.device.boost()
     return s
   }
 
-  const withVolume = async (s) => ({ ...s, volume: await native.device.volume() })
+  const withVolume = async (s) => ({ ...s, volume: await native.device.volume(), boost: await native.device.boost() })
 
   /** A book is being started: the real state follows when it plays (see [awaitPlaying]) */
   const loadingStatus = async (title, kind, speed) => {
@@ -213,6 +221,33 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     } else if (audio.session) {
       await native.audio.jump(forward)
     }
+    return status()
+  }
+
+  /** Where a chapter skip from `time` goes, in seconds; null when there is nowhere to go (the last chapter, no chapters) */
+  function chapterTarget(chapters, time, forward) {
+    const list = [...(chapters || [])].sort((a, b) => a.start - b.start)
+    const index = list.findIndex((c) => time >= c.start && time < c.end)
+    if (index < 0) return null
+    if (forward) return list[index + 1] ? list[index + 1].start : null
+    if (time - list[index].start > CHAPTER_RESTART_SECONDS) return list[index].start
+    return list[Math.max(index - 1, 0)].start
+  }
+
+  async function skipChapter(forward) {
+    const { audio, tts, readAloud } = await pick()
+    if (readAloud) {
+      if (tts.live) await native.tts.skipChapter(forward) // not running: skipping has no meaning
+    } else if (audio.session) {
+      const target = chapterTarget(audio.session.chapters, Math.max(0, audio.time || 0), forward)
+      if (target !== null) await native.audio.seek(target)
+    }
+    return status()
+  }
+
+  async function changeBoost(step) {
+    const next = Math.min(MAX_BOOST_DB, Math.max(0, (await native.device.boost()) + step))
+    await native.device.setBoost(next)
     return status()
   }
 
@@ -403,6 +438,14 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
         return { status: await skip(true) }
       case CMD.SKIP_BACK:
         return { status: await skip(false) }
+      case CMD.BOOST_UP:
+        return { status: await changeBoost(BOOST_STEP_DB) }
+      case CMD.BOOST_DOWN:
+        return { status: await changeBoost(-BOOST_STEP_DB) }
+      case CMD.CHAPTER_NEXT:
+        return { status: await skipChapter(true) }
+      case CMD.CHAPTER_PREV:
+        return { status: await skipChapter(false) }
       case CMD.VOLUME_UP:
       case CMD.VOLUME_DOWN:
         await native.device.adjustVolume(command === CMD.VOLUME_UP ? 1 : -1)
@@ -471,7 +514,7 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
         // A command from the watch is answered by its own message; LOADING is followed by awaitPlaying
         if (s.state === STATE.LOADING || starting) return
         const moved = Math.abs((s.position || 0) - (before.position || 0)) >= PROGRESS_STEP_SECONDS
-        if (s.state !== before.state || s.kind !== before.kind || s.title !== before.title || s.speed !== before.speed || s.chapter !== before.chapter || moved) {
+        if (s.state !== before.state || s.kind !== before.kind || s.title !== before.title || s.speed !== before.speed || s.boost !== before.boost || s.chapter !== before.chapter || moved) {
           lastWatched = s
           await send(statusItems(s))
         }
