@@ -36,6 +36,13 @@ export const FLAGS_RETRY_MAX_MS = 30000
 
 const NOT_ATTEMPTED = Object.freeze({ serverSyncAttempted: false, serverSyncSuccess: null, serverSyncMessage: null }) // :295, :321
 const clone = (o) => JSON.parse(JSON.stringify(o))
+/** A session as the core keeps it. The local item id is filled in from native's localLibraryItem (see dbRules.sessionLocalItemId) */
+const adopt = (next) => {
+  const s = clone(next)
+  const localId = rules.sessionLocalItemId(next)
+  if (localId) s.localLibraryItemId = localId
+  return s
+}
 const sessionIsLocal = (s) => s.playMethod === PLAYMETHOD_LOCAL // PlaybackSession.kt isLocal
 const withTimeout = (p, ms, what) => {
   let timer
@@ -168,7 +175,7 @@ export function saverModule(bridge, {
       stopTimer() // Kotlin start(): a different session cancels the timer (:59)
       running = false
     }
-    session = clone(next)
+    session = adopt(next)
     accountedT = null
     lastSyncT = null
     unsentSec = 0
@@ -366,7 +373,10 @@ export function saverModule(bridge, {
 
   /** Kotlin saveLocalProgress (:325-351): an existing row takes the session (:333); a new one is created (:330) */
   async function saveLocalProgress(s) {
-    const id = rules.localMediaProgressId(s.localLibraryItemId || '', s.localEpisodeId)
+    const localId = rules.sessionLocalItemId(s)
+    // A local session without its item cannot be placed: a row under "" would be applied to whichever book comes next
+    if (!localId) return log('saver: local session ' + s.id + ' has no local item id; its progress is not saved')
+    const id = rules.localMediaProgressId(localId, s.localEpisodeId)
     await db.serial(async () => {
       const existing = await db.store.get(C.localMediaProgress, id)
       const lp = existing ? rules.applyPlaybackSession(existing, s) : rules.newLocalMediaProgressFromSession(s)
@@ -424,7 +434,7 @@ export function saverModule(bridge, {
     const rec = (await db.store.get(C.openSession, st.sessionId)) ||
       (st.session && st.session.id === st.sessionId ? { session: st.session, unsentSec: 0 } : null)
     if (!rec) return log('saver: no open session for ' + st.sessionId)
-    session = clone(rec.session)
+    session = adopt(rec.session)
     session.currentTime = st.positionSec ?? session.currentTime
     unsentSec = rec.unsentSec || 0
     if (st.playing) startWindow(now()) // the seconds while the core was down are not counted (open question)
