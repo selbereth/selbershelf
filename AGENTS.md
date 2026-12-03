@@ -1,192 +1,179 @@
-# Agent instructions: audiobookshelf-app
+# Agent instructions: audiobookshelf-app (Selbershelf)
 
-A fork of the Audiobookshelf mobile app (Nuxt 2 / Vue 2 inside Capacitor, with native Android Kotlin and iOS Swift plugins).
-This file is only about this repository.
+The app is Selbershelf, a fork of the Audiobookshelf app: Nuxt 2 / Vue 2 inside Capacitor, with native Android (Kotlin) and iOS (Swift).
+Min iOS is 15.0 (`ios/App/Podfile:3`). Keep it as low as the dependencies allow; do not raise it.
 
-## Branches
+## The architecture rule
 
-Work is split into branches that must merge cleanly with each other. Do not mix them.
+There is one owner of all logic and state: the JS core in `utils/core/`. Android, iOS and the Vue screens only report facts and run commands.
+Native code sends all of its information to the core.
 
-| Branch | Holds | Vault note |
-|---|---|---|
-| `master` | the base | |
-| `tts` | EPUB read-aloud (text to speech), shared player, sticky pages, recents-jump fix, deep link `audiobookshelf://item/<id>` | `audiobookshelf-epub-tts` |
-| `add-auto-delete` | auto-delete of finished downloads | `audiobookshelf-auto-delete` |
-| `pebble` | the phone side of the Pebble watch app (the watchapp is in its own repo, `selbershelf-pebble`) | `audiobookshelf-pebble` |
+- **Core (`utils/core/`)**: plain JS, no Vue, no Vuex. It decides everything: what is saved and synced (progress, sessions, listening time),
+  the sleep timer, download decisions, the read-aloud session, the Pebble watch logic. `core.js` wires the modules (`createCore`), `bridge.js`
+  is the protocol, `entry.js` is the Android page wiring (it also loads the EPUB bundle through `document`).
+- **Native connectors** (Android `android/app/src/main/java/com/audiobookshelf/app/core/*Connector.kt`, iOS `ios/App/App/core/CoreConnectors.swift`
+  and `PlayerConnector.swift`): call a platform API and return JSON or report an event. They never choose, retry, merge, schedule, count or
+  compute times. Native logic is allowed only where JavaScript cannot do it (the platform API itself: playback, files, keychain).
+- **Screens** (`pages/`, `components/`, `store/`, `plugins/`): show state and call the core. They do not save or sync progress or sessions.
+- No new copy of a core decision in native code or in a screen.
 
-- **Every feature and every bug fix is done on its own branch and merged into `master`. Never commit the work straight to `master`.**
-  Before the first edit: `git switch master`, then `git switch -c <short-name>` (for example `fix-stream-start` or `feature-spinner`).
-  Commit on that branch, check it (build, emulator), then merge with `git switch master && git merge --no-ff <short-name>`. One branch per
-  feature or fix, not one for a whole session. The only things that go directly on `master` are the merge commits themselves. Keep the
-  branch after the merge unless asked to delete it. Do not push or merge without the user having asked for it in this session.
-- Check `git branch --show-current` before you start. Features that exist on another branch are not on this one.
-- Prefer new files. When a shared file must change (`android/app/build.gradle`, `AndroidManifest.xml`, `MainActivity.kt`,
-  `AudioPlayer.vue`), keep the edit small and put it at the end of its block. Check with
-  `git diff > p.patch` then `git apply --check --3way p.patch` in a `git worktree` of the other branches.
-- Never commit or push unless asked. Never run `ssh`.
+The bridge (`utils/core/bridge.js`): `native.call(connector, method, args)` is a call down (a promise); `on(connector, event, handler)` takes events
+up, each stamped with the time it happened natively; `serve(connector, method, fn)` answers calls up that native waits for, with a timeout.
+Native queues events while the core page starts or restarts and replays them in order.
+
+## Where things run
+
+**Android**: `CoreHost.kt` loads `http://localhost/core/index.html` in a hidden WebView, assets from `android/app/src/main/assets/core/`
+(`bundle.js` from `utils/core/entry.js`, `ebook-bundle.js` from `ebookEntry.js`). It starts with the process. `CoreHost.start` has no switch:
+**there is no toggle that turns the Android core off**. Registered connectors (`CoreHost.registerDefaults`): `http`, `wake`, `timer`, `system`,
+`player`, `tts`, `readAloud`, `pebble`, `ui`, `store`, `secure`, `files`, `book`, `device`, `sensor`, `feedback`.
+Both web views handle a crashed renderer: `MainActivity.kt` (`onRenderProcessGone`) and `CoreHost.kt`. Keep both.
+
+**iOS**: `ios/App/App/core/CoreHost.swift` runs the same bundle in JavaScriptCore (`public/core-ios/bundle.js`, built by `npm run build:core-ios`
+into the ignored `dist/`). Registered connectors (`CoreConnectors.swift`, the list near the end): `http`, `store`, `secure`, `system`, `timer`,
+`ui`, `files`, `device`, `wake` (a stub that answers "not on iOS yet"), `player`, `sensor`, `feedback`. No `tts`, `readAloud` or `pebble` connector.
+
+**Modules** (`utils/core/modules/`): `saver` (progress saving, listening time), `progress`, `sync`, `db` + `dbRules`, `api`, `server`, `tick`,
+`sleep`, `tts`, `ttsChunks`, `ttsSentences`, `ttsProgress`, `readAloud` + `ebookSentences`, `downloads`, `player`, `cast`, `pebble`, `oldData`,
+`diagnostics`, `book`.
+
+**Screens call the core** through `plugins/capacitor/AbsCore.js`: `callCore(method, args)` and `onCore(handler)`. `readAloud.js` `serveUi()`
+(line ~1048) registers the `readAloud.*` commands the screen uses. With `coreRead` off every one answers `{off: true}` and the screen keeps its own
+read-aloud.
+
+## Adding a feature
+
+1. **Logic**: a module `utils/core/modules/<name>.js`, a factory that takes `(bridge, deps)`, wired in `createCore` (`utils/core/core.js`).
+2. **Native facts**: if the module needs a platform API, add a method to an existing connector or a new `<Name>Connector.kt`, and register it in
+   `CoreHost.registerDefaults`. On iOS add it in `CoreConnectors.swift`, or answer `not on iOS yet`.
+3. **Native primitive**: one API call, JSON back. No decisions.
+4. **Screen**: `callCore('<method>', args)` / `onCore(handler)` in `plugins/capacitor/AbsCore.js`. The screen shows the answer.
+5. **Switch** (only when the core replaces a Kotlin path): a key in `CoreSwitch.kt` (`DEFAULTS`, `load`, a `write` function) and a
+   `debug` case in `CoreDebugReceiver.kt`; on iOS a name in `CoreSwitch` (`CoreConnectors.swift`). The old path stays until its switch is removed.
+6. **Tests**: `utils/core/<name>.test.js` (`npm run test:core` runs every `utils/core/*.test.js`). A Kotlin decision also gets a unit test in
+   `android/app/src/test/`.
+7. **Bundles**: `npm run build:core` (or `npm run sync`), then commit the rebuilt `android/app/src/main/assets/{core,pebble-hub,tts-headless}/`
+   (tracked). `dist/` is generated and ignored.
+
+**Example: auto-rewind after a pause** (Phase 9, slice 1). Logic: `utils/core/modules/player.js` (ported from `PlayerListener.kt`; the header
+cites the source lines). It calls the `player` connector (`getState`, `seekBackward`, in `PlayerConnector.kt`) and gets `player/state` events.
+Switch: `corePlayer` (`CoreSwitch.kt`; always on on iOS). Test: `utils/core/player.test.js`. Per the header of `player.js`, `PlayerListener`
+does not seek back while the switch is on, so the seek is not done twice.
+
+## Switches
+
+**Android** (`CoreSwitch.kt`, `DEFAULTS`). Read once per process; a change written by the debug receiver applies at the next start of the app.
+
+| Switch | Default | Core does | Kotlin path when off |
+|---|---|---|---|
+| `coreSaver` | on | progress saving and session sync (`saver.js`) | `MediaProgressSyncer.kt` |
+| `coreSleep` | on | sleep timer (`sleep.js`) | `SleepTimerManager.kt` |
+| `coreUi` | on | UI mirrors device data (`db.js` start) | the old UI load |
+| `corePebble` | on | watch logic in `pebble.js` (runs `utils/pebble/hub.js`) | `PebbleHost` runs `hub.js` in a hidden page |
+| `coreDownload` | on | download part step, retries, free-space check (`downloads.js`) | `DownloadItemManager.kt` |
+| `corePlayer` | on | auto-rewind after a pause (`player.js`) | `PlayerListener.kt` |
+| `coreTts` | on | read-aloud sleep timer (`tts.js`) | `TtsService.kt` |
+| `coreCast` | **off** | Cast player switch and device volume (`cast.js`) | Kotlin. Off on purpose: `CoreSwitch.kt` says the switch must be done before `preparePlayer` goes on, and the player switch is answered asynchronously |
+| `coreRead` | **off** | read-aloud session (`readAloud.js`) | `TtsController.kt` and `utils/tts/ttsSession.js` |
+
+`coreRead` on also routes the watch's read-aloud to the core (`CoreSwitch.pebbleRunsInCore`).
+
+**iOS** (`CoreConnectors.swift`, `CoreSwitch`): `core.<name>` in UserDefaults, default off, read once per process (`freeze()`). Switchable:
+`coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`. Always on, not switches: `coreSaver`, `corePlayer`. No `coreTts` or `coreRead`.
+
+## Not in the core yet (do not assume the migration is finished)
+
+- **Read-aloud (EPUB) runs the old path while `coreRead` is off, which is the default**: `utils/tts/ttsSession.js` in the UI, `TtsController.kt`,
+  `TtsService.kt`, and the hidden page `utils/tts/headless` (`TtsHeadless.kt`). `readAloud.js` is the new one.
+- **Hidden pages**: `pebble-hub` (`PebbleHost.kt`, `utils/pebble/entry.js`) runs the watch logic while `corePebble` is off and `coreRead` is off.
+  `tts-headless` runs the old read-aloud.
+- **Progress writes outside the core**: `utils/ownership-allowlist.json` lists 21 groups (32 lines), each with a reason: the readers (`EpubReader`,
+  `PdfReader`, `ComicReader`), `ItemMoreMenuModal`, the podcast episode rows and page, `plugins/db.js`, `utils/ebookProgress.js`,
+  `utils/tts/ttsSession.js`, and native `MediaProgressSyncer.kt`, `DbManager.kt`, `AudioPrimitives.kt`, `TtsHeadless.kt`, iOS `AbsDatabase.swift`.
+  The list only shrinks.
+- **iOS**: the switches above are off unless set. No read-aloud and no watch on iOS (no `tts`, `readAloud` or `pebble` connector). EPUB reading
+  is not offered (`entry.js`: the iOS core has no document to load the bundle).
+- **Not a switch**: the old paths listed above still exist and run whenever their switch is off.
+
+Do not add logic to an old path. If one must change, say why in the commit message and in the report.
+
+## Invariants (the code and the tests enforce them; keep them)
+
+- **A resume never moves a saved position back.** `readAloud.js` `restartNative`: a saved place that cannot be found sends nothing and throws
+  (native would otherwise speak the book from its top and the saved place would move back). `ttsProgress.js` `writeReadingPosition` skips
+  a write when the saved progress is newer than the sentence. Test: `readAloud.test.js` "an older position never moves a newer device progress
+  back". **Gap**: no unit test covers the not-found branch; only the device run `scripts/e2e/readaloud-watch-crash.sh` step 6 checks it.
+- **Progress is saved with the app closed or started from the watch.** `ttsProgress.js` saves every finished sentence while the screen is frozen
+  (the watch resumes from it). `saver.js` saves player progress on each tick (`tick.js`). Local and server progress use the newer-wins rule
+  (`dbRules.isServerProgressNewer`, `sync.js`, `db.js`).
+- **Listening time counts each listened second once** (`saver.js` header; `saver.test.js`). `legacyTimeListening` reproduces the old Kotlin count.
 
 ## Build and run
 
-Everything below runs from the shell. Android Studio is not needed.
-
 ```sh
-# 1. Web part: builds the Nuxt app and copies it into android/ and ios/ (about 3 s when nothing changed)
-npm run sync
-
-# 2. Android debug APK (package com.selbereth.audiobookshelf.debug, activity com.audiobookshelf.app.MainActivity)
-cd android
-export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ANDROID_HOME=~/Library/Android/sdk
-./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
-
-# 3. Install and start
-A=$ANDROID_HOME/platform-tools/adb
-$A devices -l                        # emulator-5554 and the Pixel (USB serial, or a Wi-Fi debugging name)
-$A -s <device> install -r app/build/outputs/apk/debug/app-debug.apk
-$A -s <device> shell am start -n com.selbereth.audiobookshelf.debug/com.audiobookshelf.app.MainActivity
+npm run sync          # build:tts-headless, build:pebble-hub, build:core, nuxt generate, build:core-ios, cap sync
 ```
 
-- Capacitor needs **JDK 21**. The system default is JDK 25 (Gradle 8.11 cannot run on it) and `~/.gradle/jdks` only has 17
-  (fails with "invalid source release: 21"). Use the Homebrew `openjdk@21` above.
-- A web change needs step 1 and then step 2 (the APK carries the web files). A Kotlin-only change needs step 2 only.
-- iOS: `xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Debug -destination 'id=<simulator id>' -derivedDataPath <tmp dir> build`.
-  The simulator only gets as far as the login screen unless you give it credentials.
-- Live logs (only what is happening now; the logcat buffer is 256 KiB and wraps within minutes, so it cannot explain something that already happened: see "Reading the app's saved logs"): `adb -s <device> logcat -d | grep -a "Capacitor/Console"` shows the web console; `grep -a "PebbleDebug"` etc. for native tags.
+- Android debug APK (`applicationIdSuffix .debug`, `build.gradle:66`, so package `com.selbereth.audiobookshelf.debug`):
+  `cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew :app:assembleDebug`. Needs JDK 21: the default JDK 25 cannot run Gradle 8.11.
+- iOS: `xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Debug -destination 'id=<simulator>' build`.
+- Node dependencies in a worktree: clone with `cp -Rc`, do not symlink (Nuxt writes its cache into `node_modules`).
+- Debug builds take commands through `CoreDebugReceiver`: `adb shell am broadcast -n <pkg>/com.audiobookshelf.app.core.CoreDebugReceiver --es action <name>`.
+  Actions include `start`, `stop`, `ping`, `crash`, `timers`, `cors`, `emit`, `readBack`, `logs`, `flags`, and each switch name with `--ez on true|false`.
 
-## Reading the app's saved logs (do this first when the user reports something that already happened)
+## Saved logs (read these first when the user reports something that already happened)
 
-The Android app (debug and release) records its own logcat lines to files, so a problem the user saw hours or days ago can be read
-without asking them to reproduce it or to press Share. Do not guess from a live `logcat -d`: it has usually already wrapped.
+The Android app writes its own log: `/sdcard/Android/data/<package>/files/logs/abs-YYYY-MM-DD.log` (`DebugLog.kt`). Finished days are gzipped;
+7 days are kept (`DebugLogRulesTest.kt`). Read it with `adb shell cat`, not from a live `logcat -d`, which has usually wrapped.
+Keep copies outside the repo and do not paste tokens.
 
-- **Where:** `/sdcard/Android/data/<package>/files/logs/` (`DebugLog.getExternalFilesDir(null)/logs`; falls back to the app's private
-  `files/logs` if external storage is missing). Package `com.selbereth.audiobookshelf.debug` for debug builds, `com.audiobookshelf.app` for release.
-  `adb shell` can read it directly, no `run-as` and no Share button:
-  ```sh
-  A=~/Library/Android/sdk/platform-tools/adb
-  P=com.selbereth.audiobookshelf.debug
-  $A shell ls -la /sdcard/Android/data/$P/files/logs
-  $A shell "cat /sdcard/Android/data/$P/files/logs/abs-$(date +%Y-%m-%d).log" > $TMPDIR/today.log   # today, plain text
-  $A shell "zcat /sdcard/Android/data/$P/files/logs/abs-2026-11-19.log.gz" > $TMPDIR/day.log         # finished days are gzipped
-  ```
-  (`adb pull` works too.) Use the phone's date, which is Pacific: `$A shell date`. Today's file is the phone's day, so a late-night
-  event is in the file of that day.
-- **What is in it:** `abs-YYYY-MM-DD.log`, one line per entry in `logcat -v threadtime` format
-  (`MM-DD HH:MM:SS.mmm pid tid level tag: message`). It is the app's own process only (`logcat --pid`): every `Log.*` line, the web
-  console of the UI (`Capacitor/Console: File: http://localhost/_nuxt/<hash>.js - Line 1 - Msg: ...`, which includes `[nativeHttp]` requests,
-  `[core]`, `[default]` and `[EpubReader]` lines), native plugin calls (`Capacitor/Plugin`, `Capacitor/AbsTts`), the app lifecycle
-  (`Capacitor: App resumed`, `device visibility: has focus (N ms out of focus)`) and a header with the exit reason of the previous process.
-  Keeps 7 days, gzips finished days, 150 MB cap. The settings switch "Enable debug logs" turns it off (default: on in debug builds, off in release builds).
-- **How to find the moment:** the user says roughly when they opened the app. Look at the lifecycle lines first, then read that window:
-  `awk '$2>="15:39:40" && $2<="15:42:00"' today.log | grep -v -E "ImeTracker|CoreBack|InsetsController" | cut -c1-260`.
-  Count repeats with `grep -c`, and read the process ids to see if the process restarted.
-- **Not this:** `AbsLogger` (the `log` collection of `core-store.db`, "Logs" screen in the app) is a separate, small log of downloads and
-  syncs. It does not hold the console or the player/read-aloud events, so it usually shows nothing for a UI problem.
-- The Share button builds a zip of the same files in `cache/debug-logs/` (readable with `run-as <package>` on debug builds). It is
-  not needed when you can read the folder above.
-- The log may contain titles, server URLs and progress. Keep copies in the agent scratchpad (not in the repo) and do not paste tokens.
+## Tests
 
-## Devices and testing
+- `npm run test:js`: `utils/*.test.js` and `utils/tts/*.test.js` (8 files), including `ownership.test.js`. Node, bundled with esbuild.
+- `npm run test:core`: `utils/core/*.test.js` and `utils/pebble/*.test.js` (25 files). New core logic gets a test here. The fake transport is in
+  `bridge.test.js` (`fake()`).
+- `npm run test:golden`: read-aloud sentence extraction against `golden.json` on headless Chrome (set `CHROME_BIN` if it is not found).
+  Use `-- --update` only when a change of output is intended, and review the diff.
+- `python3 scripts/e2e/test_readaloud_analyze.py`: device-free tests of the e2e analysis.
+- Android unit tests: `cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew :app:testDebugUnitTest` (`android/app/src/test`, 12 Kotlin files).
+- iOS unit tests: target `AudiobookshelfUnitTests` in `ios/App/App.xcodeproj`.
+- Device e2e: `scripts/e2e/readaloud-watch-crash.sh [kill9|switch-off|renderer-crash]`. It runs only on `emulator-5580`, needs a built debug APK,
+  and refuses any other serial.
 
-- **Emulator** (`emulator-5554`, Android 16): has the user's server and books already signed in. Its Google text-to-speech engine
-  crashes (SIGILL), so debug builds on an emulator use a fake speech engine (`TtsController.useFakeEngine`, tts branch). Real speech
-  needs the Pixel.
-- **Pixel 7a**: prefer USB (serial from `adb devices`). Wi-Fi debugging works too but the port changes each time and the device name
-  has the form `adb-<serial>-xxxx._adb-tls-connect._tcp`. It relocks behind a fingerprint: ask the user to unlock it, and never try to
-  unlock it. It has a 3-button navigation bar, so layouts differ from the emulator. A quick double press of the square button
-  switches to the previous app instead of showing recents.
-- Drive the UI with `adb shell input tap/swipe/text/keyevent` and look at `adb exec-out screencap -p` images. Screens move
-  (banners, status bar), so look at a screenshot before tapping, and prefer a deep link or an `adb` command to get to a screen.
-- The server library is real data. Do not delete or edit books. Do not download large things (JDKs, models, SDKs) without asking:
-  the user is sometimes on a phone hotspot.
-- Put screenshots and temporary files in a temp dir (`mktemp -d`), not in the repo. The agent scratchpad is cleaned up by macOS
-  after a few days, so do not keep tools (such as a JDK) there. macOS also blocks reading `~/Downloads`.
-- When you change behaviour, test it on the emulator first and then say honestly what was and was not checked on the Pixel.
+## Devices and verification
 
-## How the app is laid out
+- Emulators are for tests only. Never use the physical phone unless the user asks in this session.
+- Say what was verified and how (the command, the screenshot, the log line), and what was not run. Do not claim a device result from an emulator run.
+- Reproduce a bug first (the saved logs, a measurement), then change the code, then run the same check again.
+- Do not download large things (JDKs, models, SDKs) without asking: the user is sometimes on a phone hotspot.
+- Do not delete or edit books on a server.
+- Remove temporary logging before finishing.
 
-- Web: `pages/`, `components/` (the player is `components/app/AudioPlayer.vue`, rendered by `AudioPlayerContainer.vue`; readers are
-  `components/readers/`), `store/` (Vuex), `plugins/capacitor/` (JS wrappers of the native plugins), `strings/en-us.json` (add every
-  new user-facing string here).
-- Android native: `android/app/src/main/java/com/audiobookshelf/app/`. The audiobook player is `player/PlayerNotificationService.kt`
-  (a foreground service holding ExoPlayer and the MediaSession). Capacitor plugins are in `plugins/`. `device/DeviceManager.kt` holds
-  device data, including `lastPlaybackSession` (the most recently played book). The home-screen widget is `MediaPlayerWidget.kt`.
-- iOS native: `ios/App/App/` (Swift plugins in `plugins/`).
-- Android 12+ refuses to start a foreground service from the background (`ForegroundServiceStartNotAllowedException`) unless the app's
-  battery usage is Unrestricted, and Android 16 ignores audio focus requests from a background app. Keep both in mind for anything
-  that starts playback without the app's screen open.
+## Git
 
-## Pebble watch app (phone side)
+- Feature and bug-fix work goes on its own branch, merged into `master` with `--no-ff` only when asked. Never commit feature work straight to `master`.
+- Never commit or push unless asked. Never run `ssh`.
+- Prefer new files. When a shared file must change (`android/app/build.gradle`, `AndroidManifest.xml`, `MainActivity.kt`, `AudioPlayer.vue`),
+  keep the edit small.
 
-The watchapp itself is a **separate repo**, `selbershelf-pebble` (its own `AGENTS.md` has the build,
-emulator and Core-app pairing recipes). This repo holds only the phone side.
+## Pebble watch (phone side)
 
-**All the logic is JavaScript, shared with iOS: `utils/pebble/hub.js`** (with `protocol.js`, the keys, commands and states). It decides which
-way of playing (audiobook or EPUB read aloud) the watch steers, keeps the other quiet, builds the shelves (the home screen's, plus the
-downloads), pages the lists and builds every message. It is tested without a device: `npx esbuild utils/pebble/hub.test.js --bundle
---platform=node --outfile=$TMPDIR/t.js && node $TMPDIR/t.js`. **Native code only supplies primitives and moves messages**: the list of
-primitives (`audio.*`, `tts.*`, `device.*`, `api.get`, `local.*`, `pebble.send`) and what each returns is at the top of `hub.js`; an iOS
-version implements the same list. Do not put a decision in Kotlin or Swift.
+The watch app is a separate repo, `selbershelf-pebble`. It only sends commands and shows what the phone sends.
+The meaning of every message is in `utils/pebble/protocol.js` (keys, commands, states, `WATCHAPP_UUID`) and in the core. Watch logic is in
+`utils/pebble/hub.js`, shared by `pebble.js` (core) and `entry.js` (the hidden page). Its primitives are listed at the top of `hub.js`.
 
-- Android: `android/app/src/main/java/com/audiobookshelf/app/pebble/`. `PebbleListenerService` is the transport (message in as JSON, `send` out
-  in the watch's format). `PebbleHost` runs the hub in a hidden WebView (`utils/pebble/entry.js`, bundled by `npm run build:pebble-hub`
-  into `assets/pebble-hub`, part of `npm run sync`) so it works with the app's screen closed. `PebblePrimitives` is the list of primitives
-  (`AudioPrimitives`, `TtsPrimitives` do the work). `QuickPlayActivity` and the debug receiver call the hub through `PebbleHost.call`.
-- Chapter skip (the watch's menu rows, commands 10 and 11): for an audiobook the hub works out the chapter start from `audio.state().session.chapters`
-  and calls `audio.seek`; for read aloud only the session's JavaScript knows the EPUB's chapters, so `tts.skipChapter` sends the `skipChapter`
-  event (`TtsController.requestChapterSkip`, through `TtsService.forwardingListener`) to whoever runs the session: `ttsSession.skipChapter`.
-- The speed has one owner per way of playing, and both save it and tell the app's screen: `PlayerNotificationService.setPlaybackSpeed`
-  and `TtsController.changeRate`.
-- Change both repos together for anything that crosses the line: the UUID, message keys, command and state numbers (`protocol.js` here), and
-  the app ids (see the sync list in the watchapp repo).
-
-- It uses PebbleKit Android 2: the Core Devices Pebble app binds to `PebbleListenerService` (declared with the action
-  `io.rebble.pebblekit2.RECEIVE_DATA_FROM_WATCH`) when the watchapp opens, which starts this app's process when it is closed. The
-  watchapp has no `src/pkjs`: with one, the messages would go to the JavaScript instead of the Android app.
-- Library `io.rebble.pebblekit2:client` is pinned to **1.2.0**: 1.3.0 and later need compileSdk 37. It is built with a newer Kotlin than
-  this project's 2.0/2.1, so `app/build.gradle` has `-Xskip-metadata-version-check`. Do not upgrade the project's Kotlin or Android
-  Gradle plugin for this: it would conflict with the other branches.
-- The Core app delivers numbers from the watch as `UInt32`, whatever the watch wrote. The listener accepts any integer type: an earlier
-  strict `UByte` check silently refused every command.
-- The app's screen sets `DeviceManager.serverConnectionConfig`; started from the watch there is no screen, so the primitives (`AudioPrimitives`, `api.get`) load the
-  saved one before asking the server for anything.
-- Try the phone side without a watch (debug builds): `adb shell am broadcast -n com.selbereth.audiobookshelf.debug/com.audiobookshelf.app.pebble.PebbleDebugReceiver --ei command <0..9>`
-  (0 status, 1 play or pause and start the most recent book, 2 skip ahead, 3 skip back, 4 volume up, 5 volume down, 6 speed up, 7 speed down,
-  8 browse with `--ei level --ei shelf --ei item`, 9 start a book with `--ei shelf --ei item --ei format`, 10 next chapter, 11 previous chapter, 255 = ask). The messages it would send
-  to the watch are in logcat: `adb logcat -d | grep "Not connected to the Pebble app"` (key numbers are in `protocol.js`).
-  Starting from a stopped app only works after
-  `adb shell dumpsys deviceidle whitelist +com.selbereth.audiobookshelf.debug` (the same as setting battery usage to Unrestricted).
-- A sibling project, `~/projects/find-pebble`, is a find-my-phone Pebble app. It uses the classic PebbleKit broadcast and is a useful
-  reference for the Core Devices app's behaviour (vault note `find-pebble`).
-
-## JS core (Android, refactor in progress)
-
-All app logic is moving into one JS core that runs in a hidden web view (`android/.../core/CoreHost.kt`, page `utils/core/`, built by
-`npm run build:core`, part of `npm run sync`). The core is plain JS (no DOM, Vue or Vuex) and is tested in Node with a fake bridge:
-`npm run test:core`. **Native code is connectors only** (`core/*Connector.kt`): it calls the Android API and turns the result into
-JSON, it never chooses, retries, merges, schedules, counts or works out times. Do not add an app decision to Kotlin.
-
-- Bridge (`utils/core/bridge.js`): `native.call(connector, method, args)` down; `native.on(connector, event, handler)` up, each event
-  stamped with the time it happened; `bridge.serve(connector, method, fn)` for calls up that native waits for (with a timeout).
-  Native queues events while the core starts or restarts and replays them in order.
-- Connectors so far: `http` (all server calls: the page cannot use `fetch`, CORS), `wake` (alarms), `system`, `ui` (to the visible UI).
-  The visible UI is a client: `callCore(method, args)` and `onCore(handler)` in `plugins/capacitor/AbsCore.js`. iOS still uses its native code.
-- The core's web view shares the UI web view's renderer process. Chromium kills the app if either web view does not handle a crashed
-  renderer, so `MainActivity` handles it for the UI and `CoreHost` for the core. Keep both.
-- A process with no foreground state has no network: start the foreground service before the core calls the server.
-- Debug builds: `adb shell am broadcast -n <pkg>/com.audiobookshelf.app.core.CoreDebugReceiver --es action start|stop|ping|timers|cors|crash`.
-- Do not symlink `node_modules` into a worktree (Nuxt writes its cache there): clone it with `cp -Rc`.
-
-## Ownership rule
-
-- The core (`utils/core`) is the only owner of logic and state. Android, iOS and the screens only report facts and execute commands.
-- Native logic only where JS cannot do it (the Android or iOS API itself). No new fallback copies of a core decision.
-- Do not add saves or syncs of progress or sessions outside the core. `utils/ownership.test.js` (in `npm run test:js`, so in CI) fails on
-  any new hit. Existing hits are listed with a reason in `utils/ownership-allowlist.json`; the list only shrinks.
-
-## Working style for this repo
-
-- Say what you verified and how (the command or the screenshot) and what you did not run. Do not claim a Pixel result from an
-  emulator run.
-- Fix the cause, not the symptom: reproduce the bug first (logs, a measurement, a screenshot), then change the code, then re-run
-  the same check.
-- Remove temporary logging (`TMP`, `TMPDEBUG`) before finishing.
-- Keep the vault note of the topic current as you work (the `## Now` block), as the vault rules require.
+- Android transport: `android/app/src/main/java/com/audiobookshelf/app/pebble/`: `PebbleListenerService.kt` (PebbleKit 2 messages in and out),
+  `PebbleHost.kt` (the hidden page, used while `corePebble` and `coreRead` are off), `CorePebble.kt` (the core, when they are on),
+  `PebbleProtocol.kt` (the UUID and the numbers), `PebblePrimitives.kt`, `AudioPrimitives.kt`, `TtsPrimitives.kt`.
+- iOS has no Pebble code.
+- Keep in sync with the watch repo: the UUID (`protocol.js` and the watch `package.json` `uuid`), the message keys (`protocol.js` `KEY` and the watch
+  `messageKeys`), the command and state numbers (`protocol.js` `CMD` and `STATE`, and the `CMD_*`/`STATE_*` defines in the watch `src/c/main.c`),
+  and the Android app ids (the watch `companionApp.android.apps`, debug id first).
+- Chapter skip (commands 10 and 11) and volume boost (12 up, 13 down, 5 dB steps, 0 to 40): the hub (`hub.js`) decides; the audiobook seeks
+  the player, read aloud goes to the core session (`tts.skipChapter` and `ttsSession` on the old path). The boost is the device setting
+  `volumeBoost` in the core db. Tested in `utils/core/pebble.test.js` and `utils/pebble/regression.test.js`.
+- Try the phone side without a watch: `adb shell am broadcast -n <pkg>/com.audiobookshelf.app.pebble.PebbleDebugReceiver --ei command <n>`
+  (0 hello, 1 play or pause, 2 skip ahead, 3 skip back, 4 and 5 volume, 6 and 7 speed, 8 browse, 9 start a book, 10 and 11 chapter,
+  12 and 13 boost; the receiver sends any number as the command, `PebbleDebugReceiver.kt`).
+- The Pebble Core app binds to `PebbleListenerService` only when the watch app opens, which starts this app's process when it is closed. Android 12+
+  does not let a background app start the foreground service (`ReadAloudConnector.kt`, line 74), so a start from the watch must handle that.
