@@ -163,6 +163,14 @@ export function oldLogIds(logs, nowMs, hours = LOG_HOURS_TO_KEEP) {
   return logs.filter((l) => l.timestamp < cutoff).map((l) => l.id)
 }
 
+/**
+ * The local library item a session plays. Native sends the item as `localLibraryItem` (Android's PlaybackSession.localLibraryItemId
+ * is a @JsonIgnore getter, so that key is absent from the JSON; iOS sends both). Null when the session is not a local one.
+ */
+export function sessionLocalItemId(session) {
+  return session.localLibraryItemId || session.localLibraryItem?.id || null
+}
+
 export function localMediaProgressId(localLibraryItemId, localEpisodeId) {
   return localEpisodeId ? `${localLibraryItemId}-${localEpisodeId}` : localLibraryItemId
 }

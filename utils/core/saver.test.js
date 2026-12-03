@@ -605,6 +605,51 @@ const tests = {
     assert.strictEqual(t.store.playbackSession.ps1.timeListening, 12)
     assert.deepStrictEqual(t.sent.close, [{ playbackSessionId: 'ps1' }])
     assert.strictEqual(t.saver.snapshot().sessionId, null)
+  },
+
+  // The session JSON Android sends (PlayerConnector.sessionJson = Jackson over PlaybackSession). PlaybackSession.localLibraryItemId
+  // is a @get:JsonIgnore getter, so the key is absent; the local book is only in localLibraryItem. Shape copied from the
+  // session/opened line of a debug build (emulator run, logcat-audio-c.txt), trimmed.
+  async 'a downloaded book from native JSON (no localLibraryItemId key) is saved under its local item id, not ""'() {
+    const t = setup({ net: UNMETERED, native: { sessionId: 'af17168b' } })
+    t.opened(nativeLocalBook())
+    await playing(t)
+    t.native.positionSec = 15; t.tickAt(T0 + 15000); await t.idle()
+    assert.strictEqual(t.store.localMediaProgress['local-watch-audio']?.currentTime, 15)
+    assert.strictEqual(t.store.localMediaProgress[''], undefined, 'no row under the empty id')
+    assert.strictEqual(t.store.playbackSession.af17168b.localLibraryItemId, 'local-watch-audio', 'the session record carries the id too')
+  },
+
+  async 'a podcast episode from native JSON is saved under "<local item id>-<local episode id>"'() {
+    const t = setup({ net: UNMETERED, native: { sessionId: 'af17168b' } })
+    t.opened({ ...nativeLocalBook(), mediaType: 'podcast', localEpisodeId: 'ep-local-1', localLibraryItem: { id: 'local-pod' } })
+    await playing(t)
+    t.native.positionSec = 15; t.tickAt(T0 + 15000); await t.idle()
+    assert.strictEqual(t.store.localMediaProgress['local-pod-ep-local-1']?.currentTime, 15)
+    assert.strictEqual(t.store.localMediaProgress['-ep-local-1'], undefined)
+  },
+
+  async 'a local session with no local item id writes no progress row (it would apply to the wrong book)'() {
+    const t = setup({ net: UNMETERED, native: { sessionId: 'af17168b' } })
+    const { localLibraryItem, ...orphan } = nativeLocalBook()
+    t.opened(orphan)
+    await playing(t)
+    t.native.positionSec = 15; t.tickAt(T0 + 15000); await t.idle()
+    assert.strictEqual(t.store.localMediaProgress?.[''], undefined)
+    assert.strictEqual(Object.keys(t.store.localMediaProgress || {}).length, 0)
+  }
+}
+
+// The session JSON native sends for a downloaded book (no localLibraryItemId key; localLibraryItem carries the id)
+function nativeLocalBook(over = {}) {
+  return {
+    id: 'af17168b', userId: null, libraryItemId: null, episodeId: null, mediaType: 'book',
+    mediaMetadata: { title: 'WatchAudio', authors: [] }, deviceInfo: { deviceId: 'd' },
+    chapters: [], displayTitle: 'WatchAudio', displayAuthor: 'Unknown', coverPath: null, duration: 100, playMethod: 3,
+    startedAt: T0, updatedAt: 0, timeListening: 0, currentTime: 0, libraryItem: null,
+    localLibraryItem: { id: 'local-watch-audio', folderId: '', mediaType: 'book' }, localEpisodeId: null,
+    serverConnectionConfigId: null, serverAddress: null, mediaPlayer: 'exo-player', audioTracks: [{ duration: 100 }],
+    ...over
   }
 }
 
