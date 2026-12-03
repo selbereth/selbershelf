@@ -5,8 +5,9 @@
 // Existing hits are listed in utils/ownership-allowlist.json (file, pattern, count, reason). The count must match exactly:
 // a new hit fails the test, and so does a listed hit that is gone, so the list only shrinks. Move code into the core
 // (or delete it) and then lower or remove its entry.
-import { readFileSync, readdirSync } from 'fs'
-import { join, relative, sep } from 'path'
+import { existsSync, readFileSync } from 'fs'
+import { join } from 'path'
+import { execFileSync } from 'child_process'
 
 const ROOT = process.cwd() // npm scripts run from the repo root, as the other tests do
 
@@ -43,23 +44,19 @@ const SKIP = (rel) =>
   rel.includes('test-stubs/') ||
   rel.includes('/Pods/') || rel.includes('node_modules/') || rel.endsWith('/bundle.js') // generated
 
-function listSources(dir, out = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) listSources(path, out)
-    else if (SOURCE_EXT.test(entry.name)) out.push(path)
-  }
-  return out
+// Tracked files plus new files that are not ignored. Generated and copied output (ios/App/App/public, the Android assets) is
+// ignored by git, so it is never scanned.
+function listSources() {
+  const out = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: ROOT, maxBuffer: 1 << 26 })
+  return out.toString().split('\0').filter((rel) => rel && existsSync(join(ROOT, rel)) && SCAN_DIRS.some((d) => rel.startsWith(d + '/')) && SOURCE_EXT.test(rel))
 }
 
 // Returns Map of "file|pattern" -> { count, lines: ["12: text", ...] }
 function scan() {
   const hits = new Map()
-  const files = SCAN_DIRS.flatMap((d) => listSources(join(ROOT, d)))
-  for (const abs of files) {
-    const rel = relative(ROOT, abs).split(sep).join('/')
+  for (const rel of listSources()) {
     if (SKIP(rel)) continue
-    const lines = readFileSync(abs, 'utf8').split('\n')
+    const lines = readFileSync(join(ROOT, rel), 'utf8').split('\n')
     lines.forEach((text, i) => {
       for (const [name, { re }] of Object.entries(PATTERNS)) {
         if (!re.test(text)) continue
