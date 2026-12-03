@@ -34,8 +34,12 @@ class ReadAloudQueue(
   private var seq = 0L
   /** Sentences not finished yet, in order: the first one is speaking or next */
   private val pending = ArrayList<Pending>()
+  /** The sentences before the restart's start sentence: kept as text for rewinding, never spoken, not counted in [queuedCount] */
+  private var history: List<ReadAloudSentence> = emptyList()
   /** pending[0 until handed] went to the engine in the current generation */
   private var handed = 0
+  /** The sentence to pause before (readAloud.pauseBefore), null for none. Taken once: the pause clears it */
+  private var pauseBeforeId: Int? = null
   private var streamDone = false
   private var wantPlaying = false
   private var engineReady = false
@@ -46,8 +50,11 @@ class ReadAloudQueue(
   @Volatile var playing = false
     private set
 
-  /** Sentences not finished yet (what the events call `queued`) */
+  /** Sentences not finished yet (what the events call `queued`). The history of a restart is not in it */
   val queuedCount: Int get() = synchronized(lock) { pending.size }
+
+  /** Sentences kept before the start of the last restart (for rewinding), not spoken */
+  val historyCount: Int get() = synchronized(lock) { history.size }
 
   /** The engine can speak: hands over what is waiting (called once, from the engine's init) */
   fun engineReady() {
@@ -57,16 +64,21 @@ class ReadAloudQueue(
     }
   }
 
-  /** Drops what was queued, speaks from [startId] (the first sentence when null or not in the list) and plays */
+  /**
+   * Drops what was queued, keeps the sentences before [startId] as history, speaks from [startId] (the first sentence when null or
+   * not in the list) and plays. Drops a pause before a sentence too.
+   */
   fun restart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean) {
     synchronized(lock) {
       dropSpeech()
       pending.clear()
+      pauseBeforeId = null
       this.rate = rate
       this.voiceId = voiceId
       this.lang = lang
       val from = startId?.let { id -> sentences.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
-      appendLocked(sentences.drop(from))
+      history = sentences.subList(0, from).toList()
+      appendLocked(sentences.subList(from, sentences.size))
       streamDone = done
       if (!applyConfigLocked()) {
         pauseLocked(null)
@@ -74,8 +86,8 @@ class ReadAloudQueue(
       }
       wantPlaying = true
       playing = true
+      listener.onState(true, null) // before feed(): a pause before a sentence reports after this
       feed()
-      listener.onState(true, null)
     }
   }
 
@@ -99,8 +111,22 @@ class ReadAloudQueue(
       dropSpeech()
       wantPlaying = true
       playing = true
+      listener.onState(true, null) // before feed(): a pause before a sentence reports after this
       feed()
-      listener.onState(true, null)
+    }
+  }
+
+  /**
+   * Pauses just before speaking sentence [id] of the current stream, then stays paused (the chapter sleep). Null cancels it.
+   * A sentence the engine already has is taken back: the speech stops, and the sentences before [id] are handed over again.
+   */
+  fun pauseBefore(id: Int?) {
+    synchronized(lock) {
+      pauseBeforeId = id
+      if (id == null || !wantPlaying) return
+      val idx = pending.indexOfFirst { it.sentence.id == id }
+      if (idx in 0 until handed) dropSpeech()
+      feed()
     }
   }
 
@@ -141,6 +167,8 @@ class ReadAloudQueue(
         playing = false
         listener.onEnded()
       }
+      // The engine may be idle now: the pause before the next sentence is decided here
+      feed()
     }
   }
 
@@ -197,12 +225,25 @@ class ReadAloudQueue(
     return !missing
   }
 
-  /** Must be called with lock held. Hands every sentence not yet with the engine to it, while playing and the engine is ready */
+  /**
+   * Must be called with lock held. Hands the sentences not yet with the engine to it, while playing and the engine is ready. It
+   * stops before the sentence of [pauseBeforeId]; when the engine is idle and that sentence is next, it pauses instead.
+   */
   private fun feed() {
     if (!wantPlaying || !engineReady) return
-    while (handed < pending.size) {
+    if (pauseHereLocked()) return
+    while (handed < pending.size && pending[handed].sentence.id != pauseBeforeId) {
       val p = pending[handed++]
       speech.speak("$generation:${p.seq}", p.sentence.text, sessionFor())
     }
+  }
+
+  /** Must be called with lock held. True when the pause before the next sentence applies now (it is taken, and the queue is paused) */
+  private fun pauseHereLocked(): Boolean {
+    val target = pauseBeforeId ?: return false
+    if (handed != 0 || pending.isEmpty() || pending[0].sentence.id != target) return false
+    pauseBeforeId = null
+    pauseLocked("sleep")
+    return true
   }
 }
