@@ -32,10 +32,11 @@ class ReadAloudConnector(private val context: Context) : Connector {
         val rate = args.optDouble("rate", 1.0).toFloat()
         val voiceId = optStringOrNull(args, "voiceId")
         val lang = optStringOrNull(args, "lang")
+        val words = args.optBoolean("words", false)
         main.post {
           // The notification's title, author and cover come on every restart (the contract); the service shows them
           if (!startService(args)) return@post reply(false, START_REFUSED)
-          withService(reply, 0) { it.readAloudRestart(rate, voiceId, lang, sentences, startId, done) }
+          withService(reply, 0) { it.readAloudRestart(rate, voiceId, lang, sentences, startId, done, words) }
         }
       }
       "speak" -> {
@@ -52,6 +53,7 @@ class ReadAloudConnector(private val context: Context) : Connector {
         val id = if (args.isNull("id")) null else args.getInt("id")
         onService(reply, if (id == null) null else "no read-aloud session") { it.readAloudPauseBefore(id) }
       }
+      "words" -> onService(reply, null) { it.readAloudWords(args.optBoolean("on", false)) }
       "pause" -> onService(reply, null) { it.readAloudPause() }
       "stop" -> onService(reply, null) { it.readAloudStop() }
       else -> reply(false, "unknown readAloud.$method")
@@ -145,6 +147,9 @@ object ReadAloudEvents {
 
   /** Audio focus is back after a transient loss that paused the read-aloud (a call, a prompt). Nothing is resumed natively */
   fun focusGained() = CoreHost.emit("readAloud", "focusGained", JSONObject())
+
+  /** The engine reached a word of sentence [id]: [start, end) in characters of its text. Sent only while readAloud.words is on */
+  fun word(id: Int, start: Int, end: Int) = CoreHost.emit("readAloud", "word", JSONObject().put("id", id).put("start", start).put("end", end))
 
   fun mediaKey(keyCode: Int) = CoreHost.emit("readAloud", "mediaKey", JSONObject().put("keyCode", keyCode))
 

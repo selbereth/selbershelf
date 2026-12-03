@@ -38,6 +38,7 @@ private class Recorder : ReadAloudQueue.Listener {
   override fun onState(playing: Boolean, reason: String?) { events.add("state $playing ${reason ?: "-"}") }
   override fun onError(message: String) { events.add("error") }
   override fun onEnded() { events.add("ended") }
+  override fun onWord(id: Int, start: Int, end: Int) { events.add("word $id $start $end") }
 }
 
 class ReadAloudQueueTest {
@@ -291,5 +292,48 @@ class ReadAloudQueueTest {
     b.session = 7
     b.queue.boostChanged()
     assertEquals(before, b.engine.spoken.size)
+  }
+
+  @Test fun aWordOfTheSentenceSpokenIsReportedOnlyWhileWordsAreWanted() {
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    speech.callbacks?.onStart(utteranceOf(1))
+    speech.callbacks?.onRangeStart(utteranceOf(1), 5, 9)
+    assertEquals(listOf("start 1 2"), recorder.events.filter { it.startsWith("start") || it.startsWith("word") })
+    queue.setWords(true)
+    speech.callbacks?.onRangeStart(utteranceOf(1), 5, 9)
+    assertEquals("word 1 5 9", recorder.events.last())
+  }
+
+  @Test fun aRestartSetsWhetherWordsAreReported() {
+    queue.restart(1f, null, null, s(1, 2), null, false, words = true)
+    speech.callbacks?.onRangeStart(utteranceOf(1), 0, 4)
+    assertEquals("word 1 0 4", recorder.events.last())
+    queue.restart(1f, null, null, s(3, 4), null, false, words = false)
+    val before = recorder.events.size
+    speech.callbacks?.onRangeStart(utteranceOf(3), 0, 4)
+    assertEquals(before, recorder.events.size)
+  }
+
+  @Test fun aWordOfADroppedUtteranceOrAnUnknownOneIsNotReported() {
+    queue.setWords(true)
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    val old = utteranceOf(1)
+    queue.restart(1f, null, null, s(3, 4), null, false)
+    val before = recorder.events.size
+    speech.callbacks?.onRangeStart(old, 0, 4)
+    speech.callbacks?.onRangeStart("9:9", 0, 4)
+    speech.callbacks?.onRangeStart(null, 0, 4)
+    assertEquals(before, recorder.events.size)
+  }
+
+  @Test fun aWordDoesNotChangeTheQueue() {
+    queue.setWords(true)
+    queue.restart(1f, null, null, s(1, 2, 3), null, false)
+    val queued = queue.queuedCount
+    val spoken = speech.spoken.size
+    speech.callbacks?.onRangeStart(utteranceOf(1), 0, 4)
+    assertEquals(queued, queue.queuedCount)
+    assertEquals(spoken, speech.spoken.size)
+    assertTrue(queue.playing)
   }
 }

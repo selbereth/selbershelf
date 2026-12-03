@@ -35,6 +35,7 @@ const METHODS = [
   'detachReader',
   'getState',
   'getWindow',
+  'wantWords',
   'loadHistory',
   'markHistory'
 ]

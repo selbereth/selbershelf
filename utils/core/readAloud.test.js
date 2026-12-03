@@ -4,7 +4,7 @@
  * progress module, fake clock and fake timers. Run: npm run test:core
  */
 import assert from 'node:assert'
-import { readAloudModule, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY } from './modules/readAloud'
+import { readAloudModule, wordSpan, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY } from './modules/readAloud'
 import { HISTORY_SENTENCES } from './modules/ttsSentences'
 
 let passed = 0
@@ -1187,3 +1187,113 @@ await test('a chapter skip with no session does nothing', async () => {
   assert.strictEqual(t.native.calls.length, 0)
 })
 
+
+// ---- word highlight (the native word range of the sentence being spoken; the core owns the meaning, the screen only draws) ----
+
+const wordEmits = (t) => t.emits.filter((e) => e.event === 'readAloudWord').map((e) => e.data)
+
+await test('wordSpan: the native range is clamped to the sentence and trimmed to the word; a range with no word is nothing', async () => {
+  assert.deepStrictEqual(wordSpan('Sentence 0.', 9, 11), { start: 9, end: 11 })
+  assert.deepStrictEqual(wordSpan('Sentence 0.', 8, 99), { start: 9, end: 11 }, 'the leading space and the end are cut')
+  assert.deepStrictEqual(wordSpan('Sentence 0.', -4, 3), { start: 0, end: 3 })
+  assert.strictEqual(wordSpan('Sentence 0.', 8, 9), null, 'a space is not a word')
+  assert.strictEqual(wordSpan('Sentence 0.', 'x', 3), null)
+  assert.strictEqual(wordSpan('Sentence 0.', 5, 5), null)
+})
+
+await test('word events are not forwarded to the screen unless a screen asked for them, and the restart says so', async () => {
+  const t = await setup({ known: true })
+  await t.mod.begin({ ...LOCAL })
+  assert.strictEqual(t.native.callsOf('restart')[0].args.words, false)
+  t.native.emit('word', { id: 0, start: 9, end: 11 }, 0)
+  await settle()
+  assert.deepStrictEqual(wordEmits(t), [])
+})
+
+await test('a screen that asks for words: the restart carries the flag, and the word of the sentence being read reaches the screen', async () => {
+  const t = await setup({ known: true })
+  await t.mod.wantWords(true)
+  await t.mod.begin({ ...LOCAL })
+  assert.strictEqual(t.native.callsOf('restart')[0].args.words, true)
+  t.native.emit('word', { id: 0, start: 9, end: 11 }, 0)
+  await settle()
+  assert.deepStrictEqual(wordEmits(t), [{ id: 0, start: 9, end: 11 }])
+})
+
+await test('a word of a sentence that is not the one being spoken, or a range with no word, is dropped', async () => {
+  const t = await setup({ known: true })
+  await t.mod.wantWords(true)
+  await t.mod.begin({ ...LOCAL })
+  t.native.emit('word', { id: 5, start: 0, end: 4 }, 0)
+  t.native.emit('word', { id: 0, start: 8, end: 9 }, 0)
+  t.native.emit('word', { id: 0, start: 'x', end: 3 }, 0)
+  await settle()
+  assert.deepStrictEqual(wordEmits(t), [])
+})
+
+await test('a word never changes the saved position, writes nothing and sends no state to the screen', async () => {
+  const t = await setup({ known: true })
+  await t.mod.wantWords(true)
+  await t.mod.begin({ ...LOCAL })
+  t.native.emit('sentenceStart', { id: 0, queued: 3 }, 0)
+  t.native.emit('sentenceDone', { id: 0, queued: 2 }, 0)
+  await settle()
+  const cfi = t.mod.state().cfi
+  const percent = t.mod.state().percent
+  const records = t.dbx.writes.records
+  const local = t.dbx.writes.local.length
+  const saves = t.progress.writes.length
+  const states = t.emits.filter((e) => e.event === 'readAloudState').length
+  t.native.emit('word', { id: 0, start: 9, end: 11 }, 0)
+  t.native.emit('word', { id: 0, start: 0, end: 8 }, 0)
+  await settle()
+  assert.strictEqual(wordEmits(t).length, 2)
+  assert.strictEqual(t.mod.state().cfi, cfi)
+  assert.strictEqual(t.mod.state().percent, percent)
+  assert.strictEqual(t.dbx.writes.records, records)
+  assert.strictEqual(t.dbx.writes.local.length, local)
+  assert.strictEqual(t.progress.writes.length, saves)
+  assert.strictEqual(t.emits.filter((e) => e.event === 'readAloudState').length, states, 'a word is not a state change')
+})
+
+await test('the word is cleared on pause, skip and stop (not sent again when nothing was shown)', async () => {
+  for (const action of ['pause', 'skip', 'stop']) {
+    const t = await setup({ known: true })
+    await t.mod.wantWords(true)
+    await t.mod.begin({ ...LOCAL })
+    t.native.emit('word', { id: 0, start: 9, end: 11 }, 0)
+    await settle()
+    if (action === 'pause') await t.mod.pause()
+    else if (action === 'skip') await t.mod.skip('sentence', 1)
+    else await t.mod.stop()
+    assert.deepStrictEqual(wordEmits(t).at(-1), { id: null }, 'cleared on ' + action)
+  }
+  const quiet = await setup({ known: true })
+  await quiet.mod.wantWords(true)
+  await quiet.mod.begin({ ...LOCAL })
+  await quiet.mod.pause()
+  assert.deepStrictEqual(wordEmits(quiet), [], 'no clear is sent when no word was shown')
+})
+
+await test('a word is not shown while paused, and turning words off clears the word and tells native', async () => {
+  const t = await setup({ known: true })
+  await t.mod.wantWords(true)
+  await t.mod.begin({ ...LOCAL })
+  t.native.emit('word', { id: 0, start: 9, end: 11 }, 0)
+  await settle()
+  await t.mod.wantWords(false)
+  assert.deepStrictEqual(t.native.callsOf('words').at(-1).args, { on: false })
+  assert.deepStrictEqual(wordEmits(t).at(-1), { id: null })
+  const before = wordEmits(t).length
+  t.native.emit('word', { id: 0, start: 0, end: 8 }, 0)
+  await settle()
+  assert.strictEqual(wordEmits(t).length, before, 'no word after words are turned off')
+})
+
+await test('turning words on while a session plays tells native (readAloud.words) at once', async () => {
+  const t = await setup({ known: true })
+  await t.mod.begin({ ...LOCAL })
+  assert.strictEqual(t.native.callsOf('words').length, 0)
+  await t.mod.wantWords(true)
+  assert.deepStrictEqual(t.native.callsOf('words').map((c) => c.args), [{ on: true }])
+})

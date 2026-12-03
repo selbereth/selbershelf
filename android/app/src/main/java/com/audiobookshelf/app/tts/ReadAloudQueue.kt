@@ -34,6 +34,8 @@ class ReadAloudQueue(
     fun onState(playing: Boolean, reason: String?)
     fun onError(message: String)
     fun onEnded()
+    /** The engine reached a word of the sentence [id] being spoken: [start, end) in characters of its text. Only while words are wanted */
+    fun onWord(id: Int, start: Int, end: Int) {}
   }
 
   private class Pending(val seq: Long, val sentence: ReadAloudSentence)
@@ -52,6 +54,8 @@ class ReadAloudQueue(
   /** The sentence to pause before (readAloud.pauseBefore), null for none. Taken once: the pause clears it */
   private var pauseBeforeId: Int? = null
   private var streamDone = false
+  /** The core asked for the words of the sentence being spoken (readAloud.words). Off: the engine's range callbacks are ignored */
+  private var wordsWanted = false
   private var wantPlaying = false
   private var engineReady = false
   private var rate = 1f
@@ -82,8 +86,9 @@ class ReadAloudQueue(
    * Drops what was queued, keeps the sentences before [startId] as history, speaks from [startId] (the first sentence when null or
    * not in the list) and plays. Drops a pause before a sentence too.
    */
-  fun restart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean) {
+  fun restart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean, words: Boolean = false) {
     synchronized(lock) {
+      wordsWanted = words
       dropSpeech()
       pending.clear()
       pauseBeforeId = null
@@ -103,6 +108,11 @@ class ReadAloudQueue(
       listener.onState(true, null) // before feed(): a pause before a sentence reports after this
       feed()
     }
+  }
+
+  /** Whether the engine's word ranges are reported (readAloud.words). Nothing else changes: the queue and the speech go on */
+  fun setWords(on: Boolean) {
+    synchronized(lock) { wordsWanted = on }
   }
 
   /** Adds sentences after the queue. [done] = no sentence follows in this stream */
@@ -193,7 +203,12 @@ class ReadAloudQueue(
   }
 
   override fun onRangeStart(utteranceId: String?, start: Int, end: Int) {
-    // No word events in the contract: the core does not follow the words
+    synchronized(lock) {
+      // Off unless a screen wants the words: the engine's callback then costs nothing more than this check
+      if (!wordsWanted) return
+      val idx = lookupLocked(utteranceId) ?: return
+      listener.onWord(pending[idx].sentence.id, start, end)
+    }
   }
 
   override fun onDone(utteranceId: String?) {

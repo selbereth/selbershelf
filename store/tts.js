@@ -143,6 +143,11 @@ export const mutations = {
     state.wordEnd = end
     state.wordAt = Date.now()
   },
+  /** No word is highlighted (the core's readAloudWord with no id: a pause, a skip, a stop) */
+  clearWord(state) {
+    state.wordStart = 0
+    state.wordEnd = 0
+  },
   /** The core's chapter list (readAloudState), kept as it is when the core does not send it again */
   setChapters(state, chapters) {
     state.chapters = chapters || []

@@ -25,6 +25,8 @@
  *   readAloud.play    {rate}    resume the queue; `rate` is applied (also how a speed change reaches native while playing)
  *   readAloud.pause   {}        pause and keep the queue
  *   readAloud.stop    {}        stop and clear the queue
+ *   readAloud.words   {on}      native sends `word` events (below) only while `on`. Sent when a screen starts or stops asking for words
+ *                               (the reader's word highlight); the restart carries `words` too. Off by default: no screen, no events.
  *   readAloud.pauseBefore {id}  pause just before speaking sentence `id` of the current stream, then stay paused. `id: null` cancels
  *                               it. Used for the chapter sleep (tts.js routes armChapter here). Native reports the pause as
  *                               state {playing: false, reason: 'sleep'}; the core then drops the pause (it is used up).
@@ -47,6 +49,9 @@
  *   error         {message}     the speech failed; the session is kept, paused.
  *                               A command that finds no native session ('no read-aloud session', e.g. after 'removed') is not a
  *                               failure: the core restarts native at the saved place, once (play, speech, see markGone)
+ *   word          {id, start, end}  the engine reached a word of sentence `id` being spoken: the range in characters of its text, as
+ *                               Android's onRangeStart reports it. Sent only while `words` is on. The core checks it (wordSpan) and
+ *                               sends the word to the screen as ui `readAloudWord`; it is never saved
  *   ended         {}            the queue ran out after a stream sent with done: true (the book is finished)
  * Events carry no streamId: native must drop what is queued at a restart, so no event of the old queue arrives after it.
  *
@@ -118,6 +123,20 @@ export const RATE_KEY = 'rate' // the speed, in the collection readAloud
 export const HISTORY_MAX = 100 // events kept per book (ebookHistory.js MAX_EVENTS)
 export const EVENT = { START: 'Start', STOP: 'Stop', JUMP: 'Jump' } // ebookHistory.js EVENT
 const OFF = Object.freeze({ off: true })
+const SPACE = /\s/
+
+/**
+ * The word the engine reported, as the screen draws it: the native range [start, end) clamped to the sentence's text and trimmed of
+ * its spaces. Null when no word is left (a range of spaces, a range outside the text, values that are not whole numbers).
+ */
+export function wordSpan(text, start, end) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || typeof text !== 'string') return null
+  let a = Math.max(0, start)
+  let b = Math.min(text.length, end)
+  while (a < b && SPACE.test(text[a])) a++
+  while (b > a && SPACE.test(text[b - 1])) b--
+  return a < b ? { start: a, end: b } : null
+}
 /** android.view.KeyEvent codes native sends in readAloud.mediaKey (the same numbers as player.js KEY) */
 const KC = { HEADSETHOOK: 79, STOP: 86, NEXT: 87, PREVIOUS: 88, REWIND: 89, FAST_FORWARD: 90, PLAY: 126, PAUSE: 127, PLAY_PAUSE: 85 }
 
@@ -192,6 +211,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   let lastPositionAt = -Infinity
   let saveTimer = null
   let recovering = false // a restart at the saved place after native lost its session is under way (one try, no loop)
+  let wordsWanted = false // a screen asked for the words of the sentence being read (readAloud.wantWords); off with no screen
+  let wordShown = null // the sentence whose word the screen was last sent (null: none; a clear is sent only when it is not null)
 
   const run = (fn) => {
     const p = queue.then(() => gate).then(async (on) => {
@@ -199,6 +220,18 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       const r = await fn()
       notify()
       return r
+    })
+    queue = p.then(
+      () => {},
+      (e) => log('readAloud: ' + (e && e.message))
+    )
+    return p
+  }
+
+  /** Like run, but no state is sent to the screen: a word event is not a change of the session (it comes many times a second) */
+  const runQuiet = (fn) => {
+    const p = queue.then(() => gate).then(async (on) => {
+      if (on) return fn()
     })
     queue = p.then(
       () => {},
@@ -228,6 +261,19 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     } catch (e) {
       log('readAloud: sleep timer: ' + (e && e.message))
     }
+  }
+
+  // ---- the word highlight: sent to the screen only, never saved ----
+  /** The screen shows the word of sentence `id` at [start, end) (readAloudWord); the sentence is the one being read */
+  function showWord(id, start, end) {
+    wordShown = id
+    emitToUi('readAloudWord', { id, start, end })
+  }
+  /** Nothing is highlighted any more (pause, skip, stop, a restart, a lost session). Sent only when a word was shown */
+  function clearWord() {
+    if (wordShown === null) return
+    wordShown = null
+    emitToUi('readAloudWord', { id: null })
   }
 
   // ---- the store (the session record, the speed, the history) and the position writes ----
@@ -430,6 +476,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Starts a new native stream at `at` ({cfi, spine, atSpine}) or at the session's cursor, and plays it */
   async function restartNative({ cfi = S.cfi, spine = S.spine, atSpine = false } = {}) {
+    clearWord()
     streamSeq++
     S.streamId = streamSeq
     S.cfi = cfi || null
@@ -467,7 +514,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (S.cfi === null && S.startId !== null) S.cfi = (first.find((x) => x.id === S.startId) || {}).cfi || null
     noteSent(first)
     S.speakingId = S.startId // the sentence the stream starts on is the one being read until native says otherwise
-    const args = { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted }
+    const args = { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted, words: wordsWanted }
     if (S.startId !== null) args.startId = S.startId
     S.doneSent = S.exhausted
     S.started = true
@@ -489,6 +536,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    */
   async function restartFromBuffer(idx) {
     const entry = S.buffer[idx]
+    clearWord()
     streamSeq++
     S.streamId = streamSeq
     const list = S.buffer.slice(Math.max(0, idx - HISTORY_SENTENCES))
@@ -503,7 +551,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     movedTo(entry.cfi, entry.spine, false)
     S.positionDirty = true
     S.playing = true
-    await native('restart', { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: list.map(strip), startId: entry.id, done: S.doneSent })
+    await native('restart', { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: list.map(strip), startId: entry.id, done: S.doneSent, words: wordsWanted })
     S.pauseSentId = null
     await syncPause()
     await feed()
@@ -591,6 +639,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    * written here: the record already holds the place.
    */
   function markGone() {
+    clearWord()
     if (!S) return
     S.started = false
     S.playing = false
@@ -656,6 +705,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Forgets the session in this core: the timer, the book, the record. Native must be stopped already (or never started) */
   async function forget() {
+    clearWord()
     if (saveTimer !== null) {
       clearTimer(saveTimer)
       saveTimer = null
@@ -735,6 +785,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   }
 
   async function pause() {
+    clearWord()
     if (!S || !S.started) return stateOf()
     S.focusPaused = false
     if (S.playing) {
@@ -753,6 +804,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** The listener closed it: native stops (also for a restored session, whose queue may be left from before a core restart), the session is forgotten */
   async function stop() {
+    clearWord()
     if (!S) return stateOf()
     try {
       await native('stop', {})
@@ -932,6 +984,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Moves by `count` sentences or paragraphs from the sentence being read (Kotlin skip, TtsController.kt:438-472). The chapter sleep stays */
   async function skip(by, count) {
+    clearWord()
     if (!S) return stateOf()
     const n = Math.trunc(Number(count)) || 0
     if (!n) return stateOf()
@@ -1247,6 +1300,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     cmd('sleep', (a) => (tts ? tts.sleep(a.op, a) : { ok: false }))
     cmd('history', (a) => historyOf(a.itemId))
     cmd('historyMark', (a) => historyMark(a))
+    cmd('wantWords', (a) => setWords(a.on))
   }
 
   // ---- events from native ----
@@ -1301,6 +1355,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       return saveNow(at0(t))
     }
     S.playing = !!d.playing
+    if (!S.playing) clearWord()
     // A transient focus loss (reason 'focus'): native resumes nothing; it reports focusGained once and the core decides
     S.focusPaused = !S.playing && d.reason === 'focus'
     // The chapter sleep paused before its sentence (pauseBefore, reason 'sleep'): the pause is used up, the next play speaks on
@@ -1318,6 +1373,34 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!S || !S.started || S.playing || !S.focusPaused) return stateOf()
     S.focusPaused = false
     return play()
+  }
+
+  /**
+   * A word of the sentence being spoken (native `word`). Only the live sentence while it plays, and only while a screen wants words.
+   * Nothing is saved and no state is sent: the position is the sentence's, the word is for the screen to draw.
+   */
+  async function onWord(d) {
+    if (!wordsWanted || !S || !S.started || !S.playing) return
+    if (typeof d.id !== 'number' || d.id !== S.speakingId) return
+    const idx = indexOfId(d.id)
+    if (idx < 0) return
+    const span = wordSpan(S.buffer[idx].text, d.start, d.end)
+    if (span) showWord(d.id, span.start, span.end)
+  }
+
+  /** A screen asks for (or stops asking for) the words. Native is told while a session runs; a restart carries the flag */
+  async function setWords(on) {
+    wordsWanted = !!on
+    if (!wordsWanted) clearWord()
+    if (S && S.started) {
+      try {
+        await native('words', { on: wordsWanted })
+      } catch (e) {
+        if (isGone(e)) markGone()
+        else log('readAloud: words failed: ' + (e && e.message))
+      }
+    }
+    return stateOf()
   }
 
   /** The speed changed on native's side (the watch, the screen's own control is the core's): the core keeps it, nothing is sent back */
@@ -1363,6 +1446,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   async function onError(d, t) {
     if (!S) return
     log('readAloud: native error: ' + (d.message || ''))
+    clearWord()
     S.playing = false
     return saveNow(at0(t))
   }
@@ -1443,6 +1527,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'mediaKey', (d) => run(() => onMediaKey(d || {})).catch(() => {}))
     bridge.on('readAloud', 'focusGained', () => run(() => onFocusGained()).catch(() => {}))
     bridge.on('readAloud', 'rate', (d) => run(() => onNativeRate(d || {})).catch(() => {}))
+    bridge.on('readAloud', 'word', (d) => runQuiet(() => onWord(d || {})).catch(() => {}))
     if (db.onSignOut) db.onSignOut(() => run(signOutRule).catch(() => {}))
     return run(restore)
       .catch((e) => log('readAloud: restore failed: ' + (e && e.message)))
@@ -1465,6 +1550,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     /** Plays when paused, pauses when playing (the watch's play/pause key). A restored session opens its book */
     playPause: () => run(() => (S && S.playing ? pause() : playOrResume())),
     stop: () => run(stop),
+    /** A screen asks for the words of the sentence being read (true) or stops (false): see onWord */
+    wantWords: (on) => run(() => setWords(on)),
     /** Sign-out: forgets the session of a server account (also hooked to db.onSignOut by start()) */
     signOut: () => run(signOutRule),
     setRate: (r) => run(() => setRate(r)),

@@ -282,4 +282,27 @@ await test('a core that does not answer the switch keeps the screen', async () =
   assert.strictEqual(await chooseReadAloud({ callCore: dead, onCore: async () => () => {}, timeoutMs: 1000 }), false)
 })
 
+await test('a word of the sentence being read reaches the store; a clear (id null) clears it; a word of another sentence is dropped', async () => {
+  const t = setup()
+  await t.session.restore()
+  t.core.emit('readAloudSentence', { id: 4, cfi: 'epubcfi(/6/8)', spine: 1 })
+  t.core.emit('readAloudWord', { id: 4, start: 9, end: 11 })
+  assert.strictEqual(t.store.state.tts.wordStart, 9)
+  assert.strictEqual(t.store.state.tts.wordEnd, 11)
+  t.core.emit('readAloudWord', { id: 3, start: 0, end: 5 })
+  assert.strictEqual(t.store.state.tts.wordStart, 9, 'another sentence does not move the word')
+  t.core.emit('readAloudWord', { id: null })
+  assert.strictEqual(t.store.state.tts.wordStart, 0)
+  assert.strictEqual(t.store.state.tts.wordEnd, 0)
+})
+
+await test('the screen asks the core for words with readAloud.wantWords, and only while it wants them', async () => {
+  const t = setup()
+  await t.session.restore()
+  await t.session.wantWords(true)
+  await t.session.wantWords(false)
+  const calls = t.core.calls.filter((c) => c.method === 'readAloud.wantWords')
+  assert.deepStrictEqual(calls.map((c) => c.args), [{ on: true }, { on: false }])
+})
+
 console.log(`coreSession: ${passed} ok`)
