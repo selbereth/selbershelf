@@ -3,7 +3,6 @@ package com.audiobookshelf.app.tts
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -14,13 +13,12 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
+import com.audiobookshelf.app.core.BookConnector
 import com.audiobookshelf.app.data.Book
 import com.audiobookshelf.app.data.LocalMediaProgress
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.server.ApiHandler
 import com.getcapacitor.JSObject
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.thread
@@ -35,7 +33,6 @@ object TtsHeadless {
   private const val TAG = "TtsHeadless"
   private val main = Handler(Looper.getMainLooper())
   private var webView: WebView? = null
-  private val http = OkHttpClient()
 
   private val svc get() = TtsService.instance
 
@@ -151,14 +148,8 @@ object TtsHeadless {
           }
           "fetchBookChunk" -> thread {
             try {
-              val file = bookFile()
-              java.io.RandomAccessFile(file, "r").use { f ->
-                val offset = input.getLong("offset")
-                val bytes = ByteArray(minOf(input.getInt("length").toLong(), file.length() - offset).toInt().coerceAtLeast(0))
-                f.seek(offset)
-                f.readFully(bytes)
-                reply(true, JSONObject().put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())
-              }
+              val bytes = BookConnector.readPiece(bookFile(), input.getLong("offset"), input.getLong("length"))
+              reply(true, JSONObject().put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())
             } catch (e: Exception) {
               Log.e(TAG, "Could not read a piece of the book", e)
               reply(false, "Could not read the book: ${e.message}")
@@ -264,14 +255,14 @@ object TtsHeadless {
 
     private fun bookFile() = java.io.File(context.cacheDir, "tts-headless-book.epub")
 
-    /** Writes the EPUB (the download, or the server's copy) to `target` without holding it in memory */
+    /**
+     * Writes the EPUB (the download, or the server's copy) to `target` without holding it in memory. The download itself is
+     * BookConnector's; here only the headless page's own preparation: the server connection the app's screen would have set,
+     * and a refresh of the login (the connector never refreshes).
+     */
     private fun copyBookTo(input: JSONObject, target: java.io.File) {
       if (input.optBoolean("isLocal")) {
-        val item = DeviceManager.dbManager.getLocalLibraryItem(input.optString("localLibraryItemId"))
-          ?: throw IllegalStateException("The downloaded book is gone")
-        val file = item.localFiles.firstOrNull { it.mimeType == "application/epub+zip" } ?: throw IllegalStateException("The downloaded EPUB is gone")
-        context.contentResolver.openInputStream(Uri.parse(file.contentUrl))?.use { source -> target.outputStream().use { source.copyTo(it) } }
-          ?: throw IllegalStateException("Could not open the downloaded EPUB")
+        BookConnector.copyLocal(context, input.optString("localLibraryItemId"), target)
         return
       }
       // The app's screen sets the server connection when it starts: without it (the watch started this) there is no server address
@@ -283,12 +274,7 @@ object TtsHeadless {
       val latch = java.util.concurrent.CountDownLatch(1)
       ApiHandler(context).getCurrentUser { latch.countDown() }
       latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
-      val request = Request.Builder().url("${DeviceManager.serverAddress}${input.getString("url")}").addHeader("Authorization", "Bearer ${DeviceManager.token}").build()
-      http.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw IllegalStateException("The server answered ${response.code}")
-        val body = response.body ?: throw IllegalStateException("The server sent no book")
-        body.byteStream().use { source -> target.outputStream().use { source.copyTo(it) } }
-      }
+      BookConnector.copyFromServer(DeviceManager.serverAddress, DeviceManager.token, input.getString("url"), target)
     }
 
     /** Same as AbsDatabase.updateLocalEbookProgress */
