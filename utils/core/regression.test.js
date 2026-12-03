@@ -2,7 +2,7 @@
  * Regression: the core's switches. Run with `npm run test:core` (from the repo root: the Kotlin sources are read from there).
  *
  * 1. Android's defaults are read from the real source, CoreSwitch.kt DEFAULTS (android-core-default, 2026-11-26): every switch is
- *    on except coreCast. SystemConnector.kt answers system.flags with every one of them.
+ *    on except coreCast and coreRead. SystemConnector.kt answers system.flags with every one of them.
  * 2. With every switch off (each one is still an override, `--ez on false` from the debug receiver) the core must only read the
  *    switches and leave the work to Kotlin: no UI, saver, sleep, player, TTS, Pebble, cast or download call reaches native.
  * 3. With Android's defaults the core does take over (it sends more than the switch reads), and the Cast rules stay off
@@ -30,8 +30,8 @@ const androidDefaults = Object.fromEntries(
 )
 assert.deepStrictEqual(
   androidDefaults,
-  { coreSaver: true, coreSleep: true, coreUi: true, corePebble: true, coreDownload: true, corePlayer: true, coreTts: true, coreCast: false },
-  'Android defaults: every switch on except coreCast'
+  { coreSaver: true, coreSleep: true, coreUi: true, corePebble: true, coreDownload: true, corePlayer: true, coreTts: true, coreCast: false, coreRead: false },
+  'Android defaults: every switch on except coreCast and coreRead'
 )
 console.log('ok    Android defaults (CoreSwitch.kt): ' + JSON.stringify(androidDefaults))
 

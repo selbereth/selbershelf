@@ -5,9 +5,11 @@
  *
  * The sentence store, the engine queue and the cursor stay in native for now (inventory: audiobookshelf-core-refactor-inventory-cast-tts).
  *
- * It runs only while the switch `system.flags` {coreTts} is on (start() reads it, default off). While it is off the Kotlin
- * TtsService timer does everything, as before. While it is on the Kotlin timer is silent (the native side forwards every
- * sleep call here), so only one timer ever pauses the read-aloud.
+ * It runs while the switch `system.flags` {coreTts} OR {coreRead} is on (start() reads them, default off). While both are off the
+ * Kotlin TtsService timer does everything, as before. While it is on the Kotlin timer is silent (the native side forwards every
+ * sleep call here), so only one timer ever pauses the read-aloud. With coreRead on the sleep is the core's whatever coreTts is:
+ * the pause and the chapter pause go to the read-aloud session (`engine`), never to the native `tts` connector (which has no
+ * armChapterSleep under coreRead).
  *
  * It is reached through the sleep entry point: `sleep.set|increase|decrease|cancel` with `target: 'tts'` is routed here by
  * sleep.js (the core sleep timer drives the TTS player too), and it is gated by coreTts, not coreSleep.
@@ -40,12 +42,14 @@ const msOf = (v) => Math.round(Number(v) || 0)
 /**
  * `engine` (optional) is the core's read-aloud session (readAloud.js): {active(), pause(), armChapter(untilSpine)}. While it is
  * running, the pause and the chapter pause go to it instead of the native `tts` connector, so this module stays the only owner of
- * the sleep state and the session never needs a sleep of its own.
+ * the sleep state and the session never needs a sleep of its own. With coreRead on they always go to it (it keeps a chapter pause
+ * for a session that is not started yet).
  */
 export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}, emitToUi = () => {}, engine = null } = {}) {
   // Kotlin fields: sleepEndsAt (TtsService.kt:207), controller.sleepUntilSpine (TtsController.kt:69)
   const S = { endMs: 0, untilSpine: null }
-  let gate = Promise.resolve(false) // the switch, read once by start()
+  let gate = Promise.resolve(false) // the switch (coreTts or coreRead), read once by start()
+  let readAloudOn = false // coreRead: the read-aloud is the core's, so the sleep goes to `engine` whatever coreTts is
   let queue = Promise.resolve() // every rule runs here, one after the other, like Kotlin's main thread
 
   const run = (fn) => {
@@ -66,7 +70,7 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
       log(`tts: ${connector}.${method} failed: ${e && e.message}`)
       return undefined
     })
-  const usesEngine = () => !!engine && engine.active() === true
+  const usesEngine = () => !!engine && (readAloudOn || engine.active() === true)
   const pause = () => (usesEngine() ? engine.pause() : native('tts', 'pause', { reason: 'sleep' })) // TtsService.kt:210 controller.pause("sleep")
   /** The native chapter pause (TtsController.sleepUntilSpine), or the session's pause before the first sentence of that spine */
   const armChapter = (untilSpine) => (usesEngine() ? engine.armChapter(untilSpine) : native('tts', 'armChapterSleep', { untilSpine }))
@@ -170,7 +174,10 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
 
   function start() {
     gate = bridge.call('system', 'flags', {}).then(
-      (f) => f?.coreTts === true,
+      (f) => {
+        readAloudOn = f?.coreRead === true
+        return f?.coreTts === true || readAloudOn
+      },
       (e) => {
         log('tts: the switch could not be read, the core TTS sleep stays off: ' + (e && e.message))
         return false

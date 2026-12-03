@@ -12,24 +12,35 @@
  * consume), so the new names must not collide with it.
  *
  * Calls, core -> native (each answers {} or fails):
- *   readAloud.restart {streamId, rate, sentences: [{id, text}], startId?, done}
- *       drop whatever is queued, keep `sentences` as the text it has (the ones before `startId` are history for rewinding) and speak
- *       from `startId` (the first one, when given; without it from the first sentence), and play. `done: true` = no sentence
- *       follows in this stream. A restart drops the pause before a sentence too (see pauseBefore).
+ *   readAloud.restart {streamId, rate, sentences: [{id, text}], startId?, done, title, author, coverUri, voiceId, lang}
+ *       drop whatever is queued, keep `sentences` as the text it has (the ones before `startId` are history for rewinding: native
+ *       keeps them and does NOT count them in `queued`) and speak from `startId` (the first one, when given; without it from the first
+ *       sentence), and play. `done: true` = no sentence follows in this stream. A restart drops the pause before a sentence too
+ *       (see pauseBefore). title, author, coverUri (the notification's; '' when none), voiceId and lang (null = the engine's default)
+ *       are sent on every restart from the session, so native shows and speaks with them.
  *   readAloud.speak   {streamId, sentences: [{id, text}], done}
  *       append to the queue of the same stream. Sent only as the queue drains (see LOW_WATER / HIGH_WATER below).
  *   readAloud.play    {rate}    resume the queue; `rate` is applied (also how a speed change reaches native while playing)
  *   readAloud.pause   {}        pause and keep the queue
  *   readAloud.stop    {}        stop and clear the queue
- *   readAloud.pauseBefore {id}  (S3b, optional) pause just before speaking sentence `id` of the current stream, then stay paused.
- *                               `id: null` cancels it. Used for the chapter sleep (tts.js armChapterSleep, mapped here). Native that
- *                               does not know it answers an error: the core logs it and the chapter sleep does nothing natively.
+ *   readAloud.pauseBefore {id}  pause just before speaking sentence `id` of the current stream, then stay paused. `id: null` cancels
+ *                               it. Used for the chapter sleep (tts.js routes armChapter here). Native reports the pause as
+ *                               state {playing: false, reason: 'sleep'}; the core then drops the pause (it is used up).
+ *                               A restart or play clears it natively; the core re-sends it after a restart (syncPause).
  *
  * Events, native -> core (connector `readAloud`, delivered with the time t native saw them):
  *   sentenceStart {id, queued}  speech of sentence `id` began. `queued` = sentences still in the native queue, this one included
  *   sentenceDone  {id, queued}  sentence `id` finished. `queued` = sentences still in the native queue, after this one
  *   state         {playing, reason?}   reason 'removed' (the app was swiped away): the session is kept, paused;
- *                                      reason 'stopped' (another player took over): the session is forgotten
+ *                                      reason 'stopped' (another player took over): the session is forgotten;
+ *                                      reason 'focus' (a transient audio-focus loss paused it): native does not resume by itself,
+ *                                      it sends focusGained when the focus is back (below); reason 'sleep' (pauseBefore reached)
+ *   focusGained  {}             the audio focus is back after a transient loss that paused the speech, sent once. The core resumes
+ *                               only if it paused for the focus (S.focusPaused) and the user has not paused or played since
+ *   mediaKey     {keyCode}      a media button (notification, media session or headset) while read aloud owns playback. The core
+ *                               decides, as TtsService.handleMediaKey did (see onMediaKey). Native sends it on key-down only
+ *   rate         {rate}         the speed was changed on native's side (the watch). The core keeps it (store, session) and sends
+ *                               nothing back; a change made by the core itself goes through play {rate} as before
  *   error         {message}     the speech failed; the session is kept, paused
  *   ended         {}            the queue ran out after a stream sent with done: true (the book is finished)
  * Events carry no streamId: native must drop what is queued at a restart, so no event of the old queue arrives after it.
@@ -58,6 +69,13 @@
  * buffer seek clears a chapter sleep (Kotlin reset(), TtsController.kt:514-516); a buffer seek and a skip keep it (Kotlin's
  * seekToSentence and skip do not reset it).
  *
+ * Chapter sleep (one owner: tts.js decides it, this module holds the pause): armChapter(spine) works with or without a session;
+ * with none, the next session starts with it. It is not tied to coreTts: tts.js routes its pause here while coreRead is on.
+ *
+ * Preview at start (item 6): when the core starts and a paused session was saved, preview() runs at once (the book is opened, nothing
+ * is sent), and the core emits ui `readAloudPreview` with the preview state ({state: 'ready', items, currentId, chapters, ...} or
+ * 'failed' / 'none'). Nothing is shown from the saved place by native.
+ *
  * Ported from utils/tts/ttsSession.js (the line numbers are of that file):
  *  - S3a: the start and resume (startSession 396-460, resume 738-747, startFresh 767-786, begin), pause and stop (cleanup 662-683),
  *    the percent (applySentence 857-870, locationsKnown, saveProgressNow 627-640), the restored session (restoreFrom 690-720).
@@ -68,7 +86,8 @@
  *    chapter sleep: ttsSleep.js (tts.js owns the sleep; this module takes the pause through the `engine` hook of tts.js);
  *    speed: setRate 430-441 (store instead of localStorage, see above); history: addHistory 620-625 and ebookHistory.js (in the core
  *    store, collection ebookHistory); preview: preview 597-655 (on demand, see preview()).
- *  NOT ported: the native speed event `rate` (the watch changes the speed natively; the core has no event for it yet), the sign-in
+ *  Ported later: the native speed event `rate` (onNativeRate), the media keys (onMediaKey), the focus regain (onFocusGained).
+ *  NOT ported: the sign-in
  *    wait of the restored preview (the book connector does its own), the reader's highlight hook (sentenceHandlers, the UI's job),
  *    the Pebble snapshot (tts.updateSnapshot is still written by ttsProgress.js), the adoptHeadless takeover of a stream the hidden
  *    page is reading (the core has one stream), the ttsSession `catchingUp` burst display (the save is coalesced, see above).
@@ -94,6 +113,8 @@ export const RATE_KEY = 'rate' // the speed, in the collection readAloud
 export const HISTORY_MAX = 100 // events kept per book (ebookHistory.js MAX_EVENTS)
 export const EVENT = { START: 'Start', STOP: 'Stop', JUMP: 'Jump' } // ebookHistory.js EVENT
 const OFF = Object.freeze({ off: true })
+/** android.view.KeyEvent codes native sends in readAloud.mediaKey (the same numbers as player.js KEY) */
+const KC = { HEADSETHOOK: 79, STOP: 86, NEXT: 87, PREVIOUS: 88, REWIND: 89, FAST_FORWARD: 90, PLAY: 126, PAUSE: 127, PLAY_PAUSE: 85 }
 
 /**
  * The reading history of a book, pure (ebookHistory.js addHistoryEvent without localStorage): the same place twice in a row is one
@@ -121,9 +142,15 @@ function bookIds(req = {}) {
     localLibraryItemId,
     serverLibraryItemId,
     serverConnectionConfigId: req.serverConnectionConfigId || null,
-    title: req.title || ''
+    title: req.title || '',
+    author: req.author || '',
+    coverUri: req.coverUri || '',
+    voiceId: req.voiceId || null,
+    lang: req.lang || null
   }
 }
+/** What native shows and speaks with (the notification's title, author and cover; the voice and language), from the session */
+const metaOf = (s) => ({ title: s.title || '', author: s.author || '', coverUri: s.coverUri || '', voiceId: s.voiceId || null, lang: s.lang || null })
 const openArgs = (r) => (r.localLibraryItemId ? { localLibraryItemId: r.localLibraryItemId } : { libraryItemId: r.serverLibraryItemId, serverConnectionConfigId: r.serverConnectionConfigId })
 const sameBook = (r, req) => (!!req.localLibraryItemId && r.localLibraryItemId === req.localLibraryItemId) || (!!req.libraryItemId && r.serverLibraryItemId === req.libraryItemId)
 
@@ -136,8 +163,9 @@ const sameBook = (r, req) => (!!req.localLibraryItemId && r.localLibraryItemId =
  * @param deps.tts the sleep timer (tts.js): {sentenceDone(nextSpine), resetChapter()}; both fire and forget (no await: the two queues
  *   wait for each other otherwise)
  */
-export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h), tts = null } = {}) {
+export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h), tts = null, emitToUi = () => {} } = {}) {
   let gate = Promise.resolve(false) // the switch, read once by start()
+  let chapterPause = null // a chapter sleep armed while there is no session: the next session starts with it
   let queue = Promise.resolve() // every rule runs here, one after the other
   let S = null // the session: the persisted fields, plus `handle`, `stream`, `sent`, `buffer` while it runs in this core
   let rate = 1 // the speed when there is no session (a session keeps its own)
@@ -178,6 +206,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       serverLibraryItemId: s.serverLibraryItemId,
       serverConnectionConfigId: s.serverConnectionConfigId,
       title: s.title,
+      author: s.author,
+      coverUri: s.coverUri,
+      voiceId: s.voiceId,
+      lang: s.lang,
       cfi: s.cfi,
       spine: s.spine,
       sentenceId: s.sentenceId,
@@ -371,10 +403,11 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.speakingId = null
     S.speakingDone = false
     S.pauseChosen = null
+    S.focusPaused = false
     const first = await firstBatch()
     noteSent(first)
     S.speakingId = S.startId // the sentence the stream starts on is the one being read until native says otherwise
-    const args = { streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted }
+    const args = { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted }
     if (S.startId !== null) args.startId = S.startId
     S.doneSent = S.exhausted
     S.started = true
@@ -395,7 +428,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.streamId = streamSeq
     const list = S.buffer.slice(Math.max(0, idx - HISTORY_SENTENCES))
     S.sent = new Map(S.buffer.slice(idx).map((x) => [x.id, { cfi: x.cfi, spine: x.spine }]))
-    S.inNative = list.length
+    S.inNative = S.buffer.length - idx // native queues from the start sentence on; the history before it is not counted
     S.startId = entry.id
     S.speakingId = entry.id
     S.speakingDone = false
@@ -404,7 +437,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.spine = entry.spine
     S.positionDirty = true
     S.playing = true
-    await native('restart', { streamId: S.streamId, rate: S.rate, sentences: list.map(strip), startId: entry.id, done: S.doneSent })
+    await native('restart', { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: list.map(strip), startId: entry.id, done: S.doneSent })
     S.pauseSentId = null
     await syncPause()
     await feed()
@@ -537,6 +570,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (S) await stop()
     const handle = await openHandle(ids, req.savedLocations)
     S = newSession(ids, { cfi: req.cfi || null, spine: req.cfi ? handle.spineOf(req.cfi) : 0, handle, keepProgress: req.keepProgress !== false, rate })
+    S.pauseSpine = chapterPause
+    chapterPause = null
     setChapters()
     try {
       await restartNative({ cfi: S.cfi, spine: S.spine })
@@ -583,6 +618,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   async function pause() {
     if (!S || !S.started) return stateOf()
+    S.focusPaused = false
     if (S.playing) {
       try {
         await native('pause', {})
@@ -773,6 +809,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   async function play() {
     if (!S || !S.started || S.playing) return stateOf()
+    S.focusPaused = false
     await native('play', { rate: S.rate })
     S.playing = true
     await saveNow(now())
@@ -818,10 +855,14 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   /** Chapter sleep: native pauses before the first sentence of `untilSpine` (null: cancel). Called by tts.js (the owner of the sleep) */
   async function armChapter(untilSpine) {
     return run(async () => {
-      if (!S || !S.started) return OFF
-      S.pauseSpine = untilSpine === null || untilSpine === undefined ? null : untilSpine
+      const u = untilSpine === null || untilSpine === undefined ? null : untilSpine
+      if (!S) {
+        chapterPause = u // no session yet: the next one starts with it
+        return { ok: true, pending: true }
+      }
+      S.pauseSpine = u
       S.pauseChosen = null
-      await syncPause()
+      await syncPause() // a restored (paused) session has no native stream yet: syncPause waits for the restart
       return { ok: true }
     })
   }
@@ -962,8 +1003,63 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       return forget()
     }
     S.playing = !!d.playing
+    // A transient focus loss (reason 'focus'): native resumes nothing; it reports focusGained once and the core decides
+    S.focusPaused = !S.playing && d.reason === 'focus'
+    // The chapter sleep paused before its sentence (pauseBefore, reason 'sleep'): the pause is used up, the next play speaks on
+    if (!S.playing && d.reason === 'sleep') {
+      S.pauseSpine = null
+      S.pauseChosen = null
+      S.pauseSentId = null
+    }
     if (!S.playing) await addHistory(EVENT.STOP, S.cfi, at0(t))
     return saveNow(at0(t))
+  }
+
+  /** Audio focus is back after a transient loss that paused the speech. Resumes only when the core paused it for that and the user did not pause since */
+  async function onFocusGained() {
+    if (!S || !S.started || S.playing || !S.focusPaused) return stateOf()
+    S.focusPaused = false
+    return play()
+  }
+
+  /** The speed changed on native's side (the watch, the screen's own control is the core's): the core keeps it, nothing is sent back */
+  async function onNativeRate(d) {
+    const r = Number(d && d.rate)
+    if (!(r > 0)) return
+    rate = r
+    await writeRate().catch((e) => log('readAloud: the speed not saved: ' + (e && e.message)))
+    if (S) {
+      S.rate = r
+      await saveNow(now())
+    }
+  }
+
+  /** A media key while read aloud owns playback (native reports it: readAloud.mediaKey). The decisions are TtsService.handleMediaKey's (Kotlin path, TtsService.kt) */
+  async function onMediaKey(d) {
+    if (!S) return stateOf()
+    const key = Number(d.keyCode)
+    if (key === KC.PLAY) return playOrResume()
+    if (key === KC.PAUSE) return pause()
+    // HEADSETHOOK and PLAY_PAUSE toggle: pause when playing, else play (startPlayback)
+    if (key === KC.HEADSETHOOK || key === KC.PLAY_PAUSE) return S.playing ? pause() : playOrResume()
+    if (key === KC.NEXT || key === KC.FAST_FORWARD) return skip('sentence', 1)
+    if (key === KC.PREVIOUS || key === KC.REWIND) return skip('sentence', -1)
+    if (key === KC.STOP) return stop()
+    return stateOf() // any other key is not read aloud's
+  }
+
+  /** Plays the session: a running one resumes, a restored one opens its book and starts at the cursor */
+  async function playOrResume() {
+    if (!S) return stateOf()
+    if (S.started) return play()
+    return resumeSession({})
+  }
+
+  /** Start of the app: a restored paused session is previewed at once (the book is opened, nothing is sent). Emits readAloudPreview */
+  async function previewAtStart() {
+    if (!S || S.started) return
+    const p = await preview()
+    emitToUi('readAloudPreview', p)
   }
 
   async function onError(d, t) {
@@ -991,7 +1087,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     // The speed the app saved wins; a session restored without one (the watch started it) keeps its own
     if (!(savedRate && savedRate.rate > 0) && rec.rate > 0) rate = rec.rate
     S = newSession(
-      { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '' },
+      { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', voiceId: rec.voiceId || null, lang: rec.lang || null },
       { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false }
     )
     return stateOf()
@@ -1011,7 +1107,13 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'state', (d, t) => run(() => onState(d || {}, t)).catch(() => {}))
     bridge.on('readAloud', 'error', (d, t) => run(() => onError(d || {}, t)).catch(() => {}))
     bridge.on('readAloud', 'ended', (d, t) => run(() => onEnded(d || {}, t)).catch(() => {}))
-    return run(restore).catch((e) => log('readAloud: restore failed: ' + (e && e.message)))
+    bridge.on('readAloud', 'mediaKey', (d) => run(() => onMediaKey(d || {})).catch(() => {}))
+    bridge.on('readAloud', 'focusGained', () => run(() => onFocusGained()).catch(() => {}))
+    bridge.on('readAloud', 'rate', (d) => run(() => onNativeRate(d || {})).catch(() => {}))
+    return run(restore)
+      .catch((e) => log('readAloud: restore failed: ' + (e && e.message)))
+      .then(() => run(previewAtStart))
+      .catch((e) => log('readAloud: preview at start failed: ' + (e && e.message)))
   }
 
   return {

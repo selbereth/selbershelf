@@ -294,6 +294,30 @@ Object.assign(tests, {
     assert.strictEqual(engine.paused, 1, 'the timer pause reaches the session')
     assert.strictEqual(nativeCalls.filter((c) => c === 'tts.pause' || c === 'tts.armChapterSleep').length, 0, 'the old native tts connector is not called')
   },
+  'with coreRead on and coreTts off, the sleep is still the core\'s: the chapter pause and the timer pause go to the read-aloud session': async () => {
+    const nativeCalls = []
+    const bridge = {
+      call: async (c, m) => {
+        nativeCalls.push(c + '.' + m)
+        return c === 'system' ? { coreTts: false, coreRead: true } : {}
+      },
+      on: () => {},
+      serve: () => {}
+    }
+    let clock = 1000000
+    const tick = tickModule(bridge, { now: () => clock })
+    // the session is not started yet (a restored or a not-yet-started one): the sleep still goes to it
+    const engine = { armed: [], paused: 0, active: () => false, pause: async () => { engine.paused++ }, armChapter: async (u) => { engine.armed.push(u) } }
+    const tts = ttsModule(bridge, { tick, now: () => clock, log: () => {}, emitToUi: () => {}, engine })
+    tts.start()
+    await tts.sentenceDone(null)
+    assert.deepStrictEqual(await tts.sleep('set', { target: 'tts', isChapterTime: true, untilSpine: 4, currentSpine: 3 }), { ok: true })
+    assert.deepStrictEqual(engine.armed, [4])
+    await tts.sleep('set', { target: 'tts', ms: 5000, isChapterTime: false })
+    await tts.expireNow()
+    assert.strictEqual(engine.paused, 1)
+    assert.strictEqual(nativeCalls.filter((c) => c === 'tts.pause' || c === 'tts.armChapterSleep').length, 0, 'the native tts connector is not called')
+  },
 }, {})
 
 let failed = 0
