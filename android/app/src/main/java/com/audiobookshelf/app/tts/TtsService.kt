@@ -97,6 +97,15 @@ class TtsService : Service() {
       instance?.readAloud?.setRate(rate)
       ReadAloudEvents.rate(rate)
     }
+
+    /**
+     * The device settings were saved (the core's volume boost, from the watch or the settings screen): the running speech takes the
+     * new boost at once (ReadAloudQueue.boostChanged). Nothing to do without a running service: the next speech reads the setting.
+     */
+    fun deviceSettingsChanged() {
+      val queue = instance?.readAloud ?: return
+      Handler(Looper.getMainLooper()).post { queue.boostChanged() }
+    }
   }
 
   /** The Kotlin path's sentence store and engine (coreRead off); null while coreRead is on */

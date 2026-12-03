@@ -9,6 +9,7 @@
 import { createHub } from '../../pebble/hub'
 import * as rules from './dbRules'
 import { progressEndpoint } from './progress'
+import { MAX_BOOST_DB } from '../../pebble/protocol'
 
 const C = rules.COLLECTIONS
 /** The server answer for the progress before a downloaded book starts: past this the local progress is used */
@@ -114,6 +115,15 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     const item = await db.methods.getLocalLibraryItem({ id })
     return item && item.id ? item : null
   }
+  /**
+   * The volume boost is the device settings' volumeBoost, saved in the core db (the one owner, the same save as the settings screen,
+   * which also tells the audiobook player and read aloud). Serialised with the other writes so a settings save cannot undo it.
+   */
+  const boost = async () => (await deviceData()).deviceSettings?.volumeBoost || 0
+  const setBoost = (decibels) => db.serial(async () => {
+    const data = await deviceData()
+    await db.methods.updateDeviceSettings({ ...data.deviceSettings, volumeBoost: Math.min(MAX_BOOST_DB, Math.max(0, Math.round(decibels))) })
+  })
   const bound = async () => (await player('bind')).live === true
   const playerState = () => player('getState')
 
@@ -265,6 +275,8 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     },
     device: {
       volume: () => pebble('device.volume'),
+      boost,
+      setBoost,
       adjustVolume: (direction) => pebble('device.adjustVolume', { direction })
     },
     api: {

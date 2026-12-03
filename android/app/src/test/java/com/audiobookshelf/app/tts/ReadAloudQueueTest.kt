@@ -9,12 +9,14 @@ import org.junit.Test
 private class FakeSpeech : SpeechEngine {
   override var callbacks: SpeechCallbacks? = null
   val spoken = ArrayList<Pair<String, String>>() // utterance id, text
+  val sessions = ArrayList<Int?>() // the audio session each sentence was given (the volume boost)
   var stops = 0
   var missingLanguage = false
   val configured = ArrayList<Float>()
 
   override fun speak(utteranceId: String, text: String, sessionId: Int?) {
     spoken.add(utteranceId to text)
+    sessions.add(sessionId)
   }
 
   override fun stop() {
@@ -239,5 +241,55 @@ class ReadAloudQueueTest {
     assertFalse(readAloudKeepsFocus(playing = false, reason = "focusLost"))
     assertFalse(readAloudKeepsFocus(playing = false, reason = null))
     assertFalse(readAloudKeepsFocus(playing = true, reason = READ_ALOUD_FOCUS_REASON))
+  }
+
+  /** A queue whose volume boost (the session its sentences are given, read by sessionFor) the test changes by hand */
+  private inner class BoostedQueue(initial: Int?) {
+    var session: Int? = initial
+    val engine = FakeSpeech()
+    val queue = ReadAloudQueue(engine, { session }, Recorder()).also {
+      engine.callbacks = it
+      it.engineReady()
+    }
+  }
+
+  @Test fun aBoostTurnedOnWhileSpeakingSpeaksTheSentenceAgainInTheBoostSession() {
+    val b = BoostedQueue(null)
+    b.queue.restart(1f, null, null, s(1, 2), null, false)
+    assertEquals(listOf(null, null), b.engine.sessions)
+    b.session = 7
+    b.queue.boostChanged()
+    assertEquals(listOf("text 1", "text 2"), b.engine.spoken.takeLast(2).map { it.second })
+    assertEquals(listOf(7, 7), b.engine.sessions.takeLast(2))
+  }
+
+  @Test fun aBoostTurnedOffSpeaksAgainInTheEnginesDefaultSession() {
+    val b = BoostedQueue(7)
+    b.queue.restart(1f, null, null, s(1), null, false)
+    b.session = null
+    b.queue.boostChanged()
+    assertEquals(listOf(7, null), b.engine.sessions)
+    assertEquals("text 1", b.engine.spoken.last().second)
+  }
+
+  @Test fun aBoostChangeInTheSameSessionKeepsTheSpeechAsItIs() {
+    val b = BoostedQueue(7)
+    b.queue.restart(1f, null, null, s(1, 2), null, false)
+    val before = b.engine.spoken.size
+    val stopsBefore = b.engine.stops
+    b.session = 7 // a new gain in the same session: applied to the speech in it, nothing spoken again
+    b.queue.boostChanged()
+    assertEquals(before, b.engine.spoken.size)
+    assertEquals(stopsBefore, b.engine.stops)
+  }
+
+  @Test fun aPausedQueueSpeaksNothingWhenTheBoostChanges() {
+    val b = BoostedQueue(null)
+    b.queue.restart(1f, null, null, s(1), null, false)
+    b.queue.pause(null)
+    val before = b.engine.spoken.size
+    b.session = 7
+    b.queue.boostChanged()
+    assertEquals(before, b.engine.spoken.size)
   }
 }

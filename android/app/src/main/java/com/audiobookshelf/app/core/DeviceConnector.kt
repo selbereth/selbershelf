@@ -1,12 +1,13 @@
 package com.audiobookshelf.app.core
 
 import com.audiobookshelf.app.device.DeviceManager
+import com.audiobookshelf.app.tts.TtsService
 import org.json.JSONObject
 
 /**
  * `device.sync({currentServerId?, settingsChanged?})`: transitional mirror for the Kotlin that has not moved to the core yet.
  * Reloads DeviceManager's copy of the device data from the store; when `currentServerId` is given (a string, or null for none)
- * it also makes that connection the one DeviceManager serves; when `settingsChanged` is true it tells the player. Removed when
+ * it also makes that connection the one DeviceManager serves; when `settingsChanged` is true it tells the player and read aloud. Removed when
  * DeviceManager moves to the core (Phase 11).
  */
 class DeviceConnector : Connector {
@@ -16,7 +17,10 @@ class DeviceConnector : Connector {
     if (args.has("currentServerId")) {
       DeviceManager.serverConnectionConfig = if (args.isNull("currentServerId")) null else DeviceManager.getServerConnectionConfig(args.getString("currentServerId"))
     }
-    if (args.optBoolean("settingsChanged", false)) DeviceManager.onSettingsChanged?.invoke()
+    if (args.optBoolean("settingsChanged", false)) {
+      DeviceManager.onSettingsChanged?.invoke()
+      TtsService.deviceSettingsChanged()
+    }
     reply(true, "")
   }
 }
