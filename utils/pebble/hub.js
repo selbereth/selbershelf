@@ -42,6 +42,9 @@ const CHAPTER_RESTART_SECONDS = 4
 const PROGRESS_STEP_SECONDS = 20 // the bar on the watch moves in steps of this size
 const HELLO_DEDUPE_MS = 2000
 const TTS_WAIT_SECONDS = 45
+/** A command's primitive (a skip, a speed) is applied before the reply is built, for at most this long: a slower one is answered with the state so far */
+export const APPLY_WAIT_MS = 4000
+const LATE = Symbol('late')
 /** The shelves are answered from memory for this long; an open after it also starts a refresh (in the background) */
 export const SHELVES_TTL_MS = 30000
 
@@ -54,7 +57,7 @@ const formatsOf = (book) => [...(book.hasAudio ? [FORMAT.AUDIO] : []), ...(book.
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-export function createHub(native, { log = () => {}, now = () => Date.now() } = {}) {
+export function createHub(native, { log = () => {}, now = () => Date.now(), applyWaitMs = APPLY_WAIT_MS } = {}) {
   let shelves = [] // what the lists show: the server's shelves, then the downloads
   let serverCache = null // { libraryId, server: [shelf], at } from the last load that worked; null until one has
   let localBooks = []
@@ -100,6 +103,20 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
   ]
 
   const errorStatus = (message) => ({ state: STATE.ERROR, title: message })
+
+  /**
+   * The primitive is applied before the reply is built. A slow one is waited for only applyWaitMs: the reply then shows the state so
+   * far (the primitive keeps running, and the watcher reports the change). A failing one fails the command, as before.
+   */
+  async function applied(action) {
+    let timer
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), applyWaitMs) })
+    try {
+      if ((await Promise.race([action(), late])) === LATE) log('a watch command is still running: answering with the state so far')
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   // --- What is playing ---
 
@@ -202,7 +219,7 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
         await native.tts.resume(tts.snapshot.session)
         return loadingStatus(tts.snapshot.title, KIND.EPUB, Math.round(tts.rate * 100))
       }
-      await native.tts.playPause()
+      await applied(() => native.tts.playPause())
       return status()
     }
     // Nothing loaded and no book played before: nothing to resume, so nothing is started (and no failure is shown)
@@ -218,9 +235,9 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
   async function skip(forward) {
     const { audio, tts, readAloud } = await pick()
     if (readAloud) {
-      if (tts.live) await native.tts.skip(forward) // not running: skipping has no meaning
+      if (tts.live) await applied(() => native.tts.skip(forward)) // not running: skipping has no meaning
     } else if (audio.session) {
-      await native.audio.jump(forward)
+      await applied(() => native.audio.jump(forward))
     }
     return status()
   }
@@ -239,10 +256,10 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     const { audio, tts, readAloud } = await pick()
     if (readAloud) {
       // Running, paused or restored (after the app was closed): the session moves to the chapter and saves the place
-      if (tts.snapshot) await native.tts.skipChapter(forward)
+      if (tts.snapshot) await applied(() => native.tts.skipChapter(forward))
     } else if (audio.session) {
       const target = chapterTarget(audio.session.chapters, Math.max(0, audio.time || 0), forward)
-      if (target !== null) await native.audio.seek(target)
+      if (target !== null) await applied(() => native.audio.seek(target))
     }
     return status()
   }
@@ -255,8 +272,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
 
   async function changeSpeed(step) {
     const { audio, tts, readAloud } = await pick()
-    if (readAloud) await native.tts.setRate(nextSpeed(tts.rate, step, MIN_TTS_SPEED))
-    else await native.audio.setSpeed(nextSpeed(audio.speed, step))
+    if (readAloud) await applied(() => native.tts.setRate(nextSpeed(tts.rate, step, MIN_TTS_SPEED)))
+    else await applied(() => native.audio.setSpeed(nextSpeed(audio.speed, step)))
     return status()
   }
 

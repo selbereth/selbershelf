@@ -106,13 +106,22 @@ export function readAloudTts(readAloud, { db, deviceData }) {
   }
 }
 
-export function pebbleModule(bridge, { api, server, db, readAloud = null, log = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+export function pebbleModule(bridge, { api, server, db, readAloud = null, log = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), applyWaitMs } = {}) {
   const player = (method, args = {}) => bridge.call('player', method, args)
   const pebble = (method, args = {}) => bridge.call('pebble', method, args)
   const deviceData = () => db.methods.getDeviceData({})
   const ttsCore = readAloud ? readAloudTts(readAloud, { db, deviceData }) : null
   /** coreRead on: the core owns read-aloud, so the watch's read-aloud primitives are the core's; off, the native ones (unchanged) */
-  const coreOwnsReadAloud = async () => !!readAloud && (await readAloud.ready(), (await readAloud.enabled()) === true)
+  // The restore is waited for once (the first answer after the start); a later read-aloud call that queues behind a slow rule must not hold the watch
+  let restoreWaited = false
+  const coreOwnsReadAloud = async () => {
+    if (!readAloud) return false
+    if (!restoreWaited) {
+      await readAloud.ready()
+      restoreWaited = true
+    }
+    return (await readAloud.enabled()) === true
+  }
   const viaCore = (coreFn, nativeFn) => async (...args) => ((await coreOwnsReadAloud()) ? coreFn(...args) : nativeFn(...args))
   const localItemOf = async (id) => {
     if (!id) return null
@@ -339,7 +348,7 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     pebble: { send: (items) => pebble('pebble.send', { items }) }
   }
 
-  const hub = createHub(native, { log, now })
+  const hub = createHub(native, { log, now, applyWaitMs })
 
   /** One watch message or Pebble app event: `method` is a hub entry point */
   async function run(method, args = []) {

@@ -254,6 +254,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       keepProgress: s.keepProgress,
       streamSeq,
       playing: s.playing,
+      // the chapter list and the current chapter's range: a restored session shows them without opening the book
+      chapters: s.chapters.map((c) => ({ id: c.id, title: c.title, spine: c.spine })),
+      chapterStart: rangeNow().start,
+      chapterEnd: rangeNow().end,
       savedAt: now()
     }
   }
@@ -430,6 +434,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.streamId = streamSeq
     S.cfi = cfi || null
     S.spine = spine
+    movedTo(cfi, spine, atSpine)
     S.stream = S.handle.sentences(atSpine ? { startSpine: spine, startAtSpine: true } : { startSpine: spine, startCfi: cfi || undefined })
     // Every section from here on is whole in the buffer once the forward stream has passed it. The start section is only whole
     // from its start place, its earlier part is the history (ttsSession.js fullFrom)
@@ -495,6 +500,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.pauseChosen = null
     S.cfi = entry.cfi
     S.spine = entry.spine
+    movedTo(entry.cfi, entry.spine, false)
     S.positionDirty = true
     S.playing = true
     await native('restart', { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: list.map(strip), startId: entry.id, done: S.doneSent })
@@ -783,12 +789,40 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   }
 
   // ---- chapters ----
-  /** Index of the last chapter that starts at or before `spine` (-1 before the first) */
-  function chapterIndexOf(spine) {
-    const chapters = S ? S.chapters : []
+  /** Index of the last chapter of `chapters` that starts at or before `spine` (-1 before the first). Pure: a restored session has no book open */
+  function indexAtSpine(chapters, spine) {
     let index = -1
     for (let i = 0; i < chapters.length && chapters[i].spine <= spine; i++) index = i
     return index
+  }
+
+  /**
+   * The session moved to a new place (a restart, a jump, a seek): the percent is the new place's now, not when native reports the
+   * sentence (its events come seconds later, and the watch's reply is built in between). The chapter is set by the chapter skip.
+   */
+  function movedTo(cfi, spine, atSpine) {
+    if (S.handle) {
+      const f = cfi && !atSpine ? S.handle.percentOf(cfi) : S.handle.percentOfSpine(spine)
+      if (typeof f === 'number') {
+        S.fraction = f
+        S.percent = f * 100
+      }
+    }
+  }
+
+  /**
+   * The current chapter's range in percent. Computed while the book is open; kept with its index, so a restored session (book not open)
+   * still has the range it was saved with.
+   */
+  function rangeNow() {
+    if (!S) return { start: 0, end: 0 }
+    if (S.handle && S.chapterIndex >= 0) S.range = { index: S.chapterIndex, ...chapterRangeOf(S.chapterIndex) }
+    return S.range && S.range.index === S.chapterIndex ? S.range : { start: 0, end: 0 }
+  }
+
+  /** Index of the last chapter that starts at or before `spine` (-1 before the first) */
+  function chapterIndexOf(spine) {
+    return indexAtSpine(S ? S.chapters : [], spine)
   }
 
   /** Where chapter `index` starts and ends in the book as percentages, from the locations. 0/0 when not known (ttsSession.js chapterRange) */
@@ -972,6 +1006,11 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const index = direction > 0 ? current + 1 : current >= 0 && S.intoChapter > 3 ? current : Math.max(current - 1, 0)
     if (!S.chapters[index]) return stateOf() // the last chapter forward: nothing to go to, the place stays
     await jumpToChapter(index)
+    // The chapter the skip went to is the current one now, not when native reports its first sentence (the watch reads it at once)
+    if (S && S.chapters[index]) {
+      S.chapterIndex = index
+      S.intoChapter = 0
+    }
     if (S.cfi) await saveNow(now()) // the new place (never a missing one)
     return stateOf()
   }
@@ -992,6 +1031,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const index = direction > 0 ? current + 1 : pastStart ? current : Math.max(current - 1, 0)
     const cfi = S.chapters[index] ? startOf(index) : null
     if (!cfi) return stateOf()
+    const fraction = S.handle.percentOf(cfi)
+    const range = { index, ...chapterRangeOf(index) }
     // A paused native queue still holds the old chapter's sentences: native stops, then the session is not running (the one
     // way to get there, markGone). Play restarts native at the new place (resumeSession)
     if (S.started) {
@@ -1006,6 +1047,11 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.spine = S.chapters[index].spine
     S.chapterIndex = index
     S.intoChapter = 0
+    S.range = range
+    if (typeof fraction === 'number') {
+      S.fraction = fraction
+      S.percent = fraction * 100
+    }
     S.positionDirty = true
     await saveNow(now())
     emitToUi('readAloudPreview', await preview()) // the sentences around the new place, for the screen
@@ -1115,7 +1161,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   function stateOf() {
     if (!S) return { active: false, playing: false, rate }
-    const range = chapterRangeOf(S.chapterIndex)
+    const range = rangeNow()
     return {
       active: true,
       restored: !S.started,
@@ -1369,9 +1415,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     streamSeq = Math.max(streamSeq, rec.streamSeq || 0)
     // The speed the app saved wins; a session restored without one (the watch started it) keeps its own
     if (!(savedRate && savedRate.rate > 0) && rec.rate > 0) rate = rec.rate
+    const chapters = Array.isArray(rec.chapters) ? rec.chapters.map((c) => ({ id: c.id, title: c.title, spine: c.spine })) : []
+    const spine = rec.spine || 0
+    const chapterIndex = indexAtSpine(chapters, spine)
     S = newSession(
       { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', coverPath: rec.coverPath || null, voiceId: rec.voiceId || null, lang: rec.lang || null },
-      { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0 }
+      { cfi: rec.cfi, spine, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0, chapters, chapterIndex, range: { index: chapterIndex, start: rec.chapterStart || 0, end: rec.chapterEnd || 0 } }
     )
     return stateOf()
   }
