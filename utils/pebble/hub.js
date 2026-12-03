@@ -20,7 +20,8 @@
  *   tts.playPause()          the running read-aloud service toggles
  *   tts.pause()
  *   tts.skip(forward)
- *   tts.skipChapter(forward) the read-aloud session's own chapter skip (it alone knows where the EPUB's chapters are)
+ *   tts.skipChapter(forward) the read-aloud session's own chapter skip (it alone knows where the EPUB's chapters are): running it
+ *                            moves and saves the place; paused or restored it moves and saves the place without speaking
  *   tts.setRate(rate)        the one place the reading speed changes: saves it, applies it and tells the app's screen
  *   tts.resume(session)      opens a saved read-aloud session without the app's screen and carries on
  *   tts.startNew({ libraryItemId, localLibraryItemId, title, cfi, progress, lastUpdate })   reads a book that was never read aloud
@@ -237,7 +238,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
   async function skipChapter(forward) {
     const { audio, tts, readAloud } = await pick()
     if (readAloud) {
-      if (tts.live) await native.tts.skipChapter(forward) // not running: skipping has no meaning
+      // Running, paused or restored (after the app was closed): the session moves to the chapter and saves the place
+      if (tts.snapshot) await native.tts.skipChapter(forward)
     } else if (audio.session) {
       const target = chapterTarget(audio.session.chapters, Math.max(0, audio.time || 0), forward)
       if (target !== null) await native.audio.seek(target)

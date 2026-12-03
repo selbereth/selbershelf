@@ -167,10 +167,15 @@ test('chapter skip (read aloud): the session skips, only when it is running; the
   await hub.handle(cmd(CMD.CHAPTER_PREV))
   assert.deepStrictEqual(calls.filter((c) => c[0] === 'tts.skipChapter'), [['tts.skipChapter', true], ['tts.skipChapter', false]])
   assert.ok(!calls.find((c) => c[0] === 'audio.seek' || c[0] === 'audio.jump'))
+  // a restored (paused, not yet open) read-aloud session is skipped too: the core moves its place and saves it
   state.tts.live = false
   calls.length = 0
   await hub.handle(cmd(CMD.CHAPTER_NEXT))
-  assert.ok(!calls.find((c) => c[0] === 'tts.skipChapter')) // not running: skipping has no meaning
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'tts.skipChapter'), [['tts.skipChapter', true]])
+  state.tts.snapshot = null // no read-aloud session at all: skipping has no meaning
+  calls.length = 0
+  await hub.handle(cmd(CMD.CHAPTER_NEXT))
+  assert.ok(!calls.find((c) => c[0] === 'tts.skipChapter'))
 })
 
 test('browse: shelves, books, long labels cut, series and unplayable shelves left out, downloads last', async () => {

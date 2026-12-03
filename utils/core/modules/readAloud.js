@@ -458,6 +458,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
     const first = await firstBatch(wantStart)
     if (wantStart && S.startId === null) throw new Error('the saved place could not be found in the book')
+    // A start at a chapter (no cfi asked for) has its place only once its first sentence is known: a save before the speech starts keeps it
+    if (S.cfi === null && S.startId !== null) S.cfi = (first.find((x) => x.id === S.startId) || {}).cfi || null
     noteSent(first)
     S.speakingId = S.startId // the sentence the stream starts on is the one being read until native says otherwise
     const args = { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted }
@@ -957,16 +959,57 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return stateOf()
   }
 
-  /** @param {number} direction 1 = next chapter, -1 = the start of this chapter (or of the previous one when near the start) */
+  /**
+   * @param {number} direction 1 = next chapter, -1 = the start of this chapter (or of the previous one when near the start).
+   * Playing: the session restarts at the chapter and the place is saved. Paused or restored: see skipChapterWhilePaused.
+   */
   async function skipChapter(direction) {
     if (!S) return stateOf()
-    if (!S.started) await ensureHandle()
+    if (!S.playing) return skipChapterWhilePaused(direction)
     if (!S.chapters.length) return stateOf()
     const current = S.chapterIndex
-    if (direction > 0) return jumpToChapter(current + 1)
     // Already into this chapter: go to its start. Otherwise the previous chapter.
-    if (current >= 0 && S.intoChapter > 3) return jumpToChapter(current)
-    return jumpToChapter(Math.max(current - 1, 0))
+    const index = direction > 0 ? current + 1 : current >= 0 && S.intoChapter > 3 ? current : Math.max(current - 1, 0)
+    if (!S.chapters[index]) return stateOf() // the last chapter forward: nothing to go to, the place stays
+    await jumpToChapter(index)
+    if (S.cfi) await saveNow(now()) // the new place (never a missing one)
+    return stateOf()
+  }
+
+  /**
+   * A chapter skip while paused (a paused running session, or a restored one: after the app was closed or swiped away, its book not
+   * open yet). Nothing is spoken: the cursor moves to the start of the chapter and is saved, and the session is restored at that place,
+   * so a later play restarts native there. Backward from inside a chapter goes to its start, from its start to the one before.
+   * A chapter whose start cannot be found in the book (no locations) changes nothing and saves nothing.
+   */
+  async function skipChapterWhilePaused(direction) {
+    if (!S.handle) await preview() // opens the book (nothing is sent)
+    if (!S || !S.handle || !S.chapters.length) return stateOf()
+    const current = S.chapterIndex
+    const startOf = (index) => (S.chapters[index] ? S.handle.cfiFromPercent(S.handle.percentOfSpine(S.chapters[index].spine)) : null)
+    const currentStart = current >= 0 ? startOf(current) : null
+    const pastStart = !!currentStart && !!S.cfi && S.handle.compare(S.cfi, currentStart) > 0
+    const index = direction > 0 ? current + 1 : pastStart ? current : Math.max(current - 1, 0)
+    const cfi = S.chapters[index] ? startOf(index) : null
+    if (!cfi) return stateOf()
+    // A paused native queue still holds the old chapter's sentences: native stops, then the session is not running (the one
+    // way to get there, markGone). Play restarts native at the new place (resumeSession)
+    if (S.started) {
+      try {
+        await native('stop', {})
+      } catch (e) {
+        if (!isGone(e)) log('readAloud: stop failed: ' + (e && e.message))
+      }
+    }
+    markGone()
+    S.cfi = cfi
+    S.spine = S.chapters[index].spine
+    S.chapterIndex = index
+    S.intoChapter = 0
+    S.positionDirty = true
+    await saveNow(now())
+    emitToUi('readAloudPreview', await preview()) // the sentences around the new place, for the screen
+    return stateOf()
   }
 
   /** @param {number} percent 0-100 of the whole book; needs the locations (nothing happens while they are not known) */
