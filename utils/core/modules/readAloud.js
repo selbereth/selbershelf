@@ -1,6 +1,7 @@
 /**
- * The read-aloud session, owned by the core (slice S3a of the read-core branch). Native only speaks and reports events.
- * The core decides the session, the sentence list, the cursor, the position, the percent, the speed and what is saved.
+ * The read-aloud session, owned by the core (slices S3a and S3b of the read-core branch). Native only speaks and reports events.
+ * The core decides the session, the sentence list, the cursor, the position, the percent, the speed, the chapters, the seeks, the
+ * history and what is saved.
  *
  * NOT YET USED BY NATIVE. The switch `system.flags` {coreRead} (default OFF) turns the module on; with it off every
  * method answers {off: true}, nothing is sent to native and nothing is saved. Today's read-aloud (utils/tts/ttsSession.js and
@@ -12,13 +13,17 @@
  *
  * Calls, core -> native (each answers {} or fails):
  *   readAloud.restart {streamId, rate, sentences: [{id, text}], startId?, done}
- *       drop whatever is queued, speak `sentences` from `startId` (the first one, when given; without it from the first
- *       sentence), and play. `done: true` = no sentence follows in this stream.
+ *       drop whatever is queued, keep `sentences` as the text it has (the ones before `startId` are history for rewinding) and speak
+ *       from `startId` (the first one, when given; without it from the first sentence), and play. `done: true` = no sentence
+ *       follows in this stream. A restart drops the pause before a sentence too (see pauseBefore).
  *   readAloud.speak   {streamId, sentences: [{id, text}], done}
  *       append to the queue of the same stream. Sent only as the queue drains (see LOW_WATER / HIGH_WATER below).
  *   readAloud.play    {rate}    resume the queue; `rate` is applied (also how a speed change reaches native while playing)
  *   readAloud.pause   {}        pause and keep the queue
  *   readAloud.stop    {}        stop and clear the queue
+ *   readAloud.pauseBefore {id}  (S3b, optional) pause just before speaking sentence `id` of the current stream, then stay paused.
+ *                               `id: null` cancels it. Used for the chapter sleep (tts.js armChapterSleep, mapped here). Native that
+ *                               does not know it answers an error: the core logs it and the chapter sleep does nothing natively.
  *
  * Events, native -> core (connector `readAloud`, delivered with the time t native saw them):
  *   sentenceStart {id, queued}  speech of sentence `id` began. `queued` = sentences still in the native queue, this one included
@@ -32,7 +37,8 @@
  * What the core does with them: the position is the sentence whose sentenceDone came last (its cfi, its spine); the percent
  * is the position as a fraction of the book, when the locations are known (ebookSentences.js handle.percentOf). The session
  * is kept in the core store (collection `readAloud`, key `session`), not in localStorage, so a core restart rebuilds it: it
- * comes back paused at the saved place, and resume() opens the book again and restarts native from that cursor.
+ * comes back paused at the saved place, and resume() opens the book again and restarts native from that cursor. The speed is kept
+ * in the same collection (key `rate`): it is the one the session starts with, also after the app is closed.
  *
  * Saving: the position goes through ttsProgress.js writeReadingPosition (device progress and server progress, newer-wins).
  * The session record is written every SAVE_MS and the position every POSITION_MS (the screen's own intervals). A burst of
@@ -45,18 +51,31 @@
  * and tops it up when the native `queued` falls to LOW_WATER or below. The first send (restart) holds the history before the
  * start, the start sentence and FIRST_AFTER sentences after it, so speech starts quickly (ttsChunks.js rule).
  *
- * Ported from utils/tts/ttsSession.js: the start and resume (startSession, resume, startFresh), pause and stop (cleanup),
- * the percent (applySentence: locationsKnown and percentageFromCfi, and saveProgressNow leaves ebookProgress out while the
- * locations are unknown), the restored session (restoreFrom, preview is not ported: see the questions note).
+ * Seeks (S3b). The core keeps the sentences it has sent in this stream (the buffer, text included, at most BUFFER_MAX). A seek to a
+ * sentence in the buffer restarts native from it with the history in front of it (no book read); a seek anywhere else restarts the
+ * stream at that place, which reads the book from there. Moves that go backwards past the buffer find the sentences before it with
+ * the book's earlier sections (ttsSentences.js earlierSections), so no whole-book list is ever sent. A restart that is not a
+ * buffer seek clears a chapter sleep (Kotlin reset(), TtsController.kt:514-516); a buffer seek and a skip keep it (Kotlin's
+ * seekToSentence and skip do not reset it).
  *
- * NOT ported in S3a (still only in ttsSession.js): seeks (seekToPercent, restartAt, seekInBuffer, skip), chapters
- * (jumpToChapter, skipChapter, chapter list and ranges), the earlier sections for rewinding (earlierSections), the sleep timer
- * (ttsSleep in tts.js covers the sleep timer already), the reader's highlight hook, the catch-up hold of the last sentence (here
- * the burst is coalesced in the save, not in the display), the history events (ebookHistory), speed persisted to localStorage,
- * the preview of a restored session, and the Pebble snapshot (tts.updateSnapshot is still written by ttsProgress.js).
+ * Ported from utils/tts/ttsSession.js (the line numbers are of that file):
+ *  - S3a: the start and resume (startSession 396-460, resume 738-747, startFresh 767-786, begin), pause and stop (cleanup 662-683),
+ *    the percent (applySentence 857-870, locationsKnown, saveProgressNow 627-640), the restored session (restoreFrom 690-720).
+ *  - S3b: seeks: seekInBuffer 354-362, readFrom 366-374, jumpToChapter 376-379, skipChapter 381-389, seekToPercent 391-397,
+ *    seekToPercentInChapter 555-560, restartAt 224-232, isBuffered 235-240; skip(count) 556-559 (Kotlin skip, TtsController.kt:438-472
+ *    for sentence and paragraph); chapters: buildChapters 157-172 (ttsSentences/epub in ebookSentences.js), updateCurrentChapter
+ *    562-576 (kept as chapter, intoChapter), chapterRange 543-553; rewind past the window: earlierSections 251-265 (as a backward walk);
+ *    chapter sleep: ttsSleep.js (tts.js owns the sleep; this module takes the pause through the `engine` hook of tts.js);
+ *    speed: setRate 430-441 (store instead of localStorage, see above); history: addHistory 620-625 and ebookHistory.js (in the core
+ *    store, collection ebookHistory); preview: preview 597-655 (on demand, see preview()).
+ *  NOT ported: the native speed event `rate` (the watch changes the speed natively; the core has no event for it yet), the sign-in
+ *    wait of the restored preview (the book connector does its own), the reader's highlight hook (sentenceHandlers, the UI's job),
+ *    the Pebble snapshot (tts.updateSnapshot is still written by ttsProgress.js), the adoptHeadless takeover of a stream the hidden
+ *    page is reading (the core has one stream), the ttsSession `catchingUp` burst display (the save is coalesced, see above).
  */
 import { COLLECTIONS, localMediaProgressId } from './dbRules'
 import { writeReadingPosition, SNAPSHOT_MS, PROGRESS_MS } from './ttsProgress'
+import { HISTORY_SENTENCES } from './ttsSentences'
 
 export const SAVE_MS = SNAPSHOT_MS // the session record (ttsSession.js PERSIST_INTERVAL)
 export const POSITION_MS = PROGRESS_MS // the position (ttsSession.js SAVE_PROGRESS_INTERVAL)
@@ -65,8 +84,33 @@ export const LOW_WATER = 20 // the native queue is topped up at this many or few
 export const HIGH_WATER = 60 // ... up to this many
 export const CHUNK = 50 // at most this many sentences per call (ttsChunks.js CHUNK_SENTENCES)
 export const FIRST_AFTER = 4 // the first send holds this many sentences after the start (ttsChunks.js FIRST_CHUNK_SENTENCES)
+export const BUFFER_MAX = 2000 // sentences kept in memory for seeks; the oldest are dropped (a seek to them reads the book again)
+export const MAX_SLICE = 300 // a seek inside the buffer re-sends at most this many sentences after its target (else the book is read again)
+export const PREVIEW_BEFORE = 6 // sentences shown before the cursor of a restored session (ttsSession.js PREVIEW_BEFORE)
+export const PREVIEW_AFTER = 14 // ... and after it (PREVIEW_AFTER)
+export const PREVIEW_TIMEOUT_MS = 15000 // a book that has not opened by then is not waited for (ttsSession.js PREVIEW_TIMEOUT_MS)
 export const KEY = 'session'
+export const RATE_KEY = 'rate' // the speed, in the collection readAloud
+export const HISTORY_MAX = 100 // events kept per book (ebookHistory.js MAX_EVENTS)
+export const EVENT = { START: 'Start', STOP: 'Stop', JUMP: 'Jump' } // ebookHistory.js EVENT
 const OFF = Object.freeze({ off: true })
+
+/**
+ * The reading history of a book, pure (ebookHistory.js addHistoryEvent without localStorage): the same place twice in a row is one
+ * event, and the newer name wins. `events` is the stored list (oldest first); returns the new list.
+ */
+export function appendHistory(events, { name, cfi, progress = null, now }) {
+  const list = Array.isArray(events) ? events.filter((e) => e && typeof e.cfi === 'string' && e.cfi.length > 0) : []
+  const last = list[list.length - 1]
+  if (last && last.cfi === cfi) {
+    last.name = name
+    last.timestamp = now
+    if (typeof progress === 'number') last.progress = progress
+  } else {
+    list.push({ timestamp: now, name, cfi, progress: typeof progress === 'number' ? progress : null })
+  }
+  return list.slice(-HISTORY_MAX)
+}
 
 /** The book's ids as the book connector and the save need them. A local (downloaded) copy is read from the file when it exists */
 function bookIds(req = {}) {
@@ -89,11 +133,13 @@ const sameBook = (r, req) => (!!req.localLibraryItemId && r.localLibraryItemId =
  * @param deps.progress the progress module (updateMedia)
  * @param deps.ebook {open(args, opts) -> handle} (ebookSentences.js, reached through core.js)
  * @param deps.now clock (ms); deps.setTimer / clearTimer for the trailing save (the tests give a fake clock)
+ * @param deps.tts the sleep timer (tts.js): {sentenceDone(nextSpine), resetChapter()}; both fire and forget (no await: the two queues
+ *   wait for each other otherwise)
  */
-export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h) } = {}) {
+export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h), tts = null } = {}) {
   let gate = Promise.resolve(false) // the switch, read once by start()
   let queue = Promise.resolve() // every rule runs here, one after the other
-  let S = null // the session: the persisted fields, plus `handle`, `stream`, `sent` while it runs in this core
+  let S = null // the session: the persisted fields, plus `handle`, `stream`, `sent`, `buffer` while it runs in this core
   let rate = 1 // the speed when there is no session (a session keeps its own)
   let streamSeq = 0 // numbers the native streams; kept in the record so a core restart does not reuse one
   let lastStoreAt = -Infinity
@@ -111,10 +157,20 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   const native = (method, args = {}) => bridge.call('readAloud', method, args)
   const at0 = (t) => (typeof t === 'number' ? t : now())
+  /** The sleep timer, told without waiting (see the deps note) */
+  const toTts = (fn) => {
+    if (!tts) return
+    try {
+      Promise.resolve(fn()).catch((e) => log('readAloud: sleep timer: ' + (e && e.message)))
+    } catch (e) {
+      log('readAloud: sleep timer: ' + (e && e.message))
+    }
+  }
 
-  // ---- the store (the session record) and the position writes ----
+  // ---- the store (the session record, the speed, the history) and the position writes ----
   const writeRecord = () => db.serial(() => db.store.put(COLLECTIONS.readAloud, KEY, recordOf(S)))
   const forgetRecord = () => db.serial(() => db.store.delete(COLLECTIONS.readAloud, KEY))
+  const writeRate = () => db.serial(() => db.store.put(COLLECTIONS.readAloud, RATE_KEY, { rate }))
 
   function recordOf(s) {
     return {
@@ -127,6 +183,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       sentenceId: s.sentenceId,
       percent: s.percent,
       rate: s.rate,
+      keepProgress: s.keepProgress,
       streamSeq,
       playing: s.playing,
       savedAt: now()
@@ -135,7 +192,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   async function savePosition(at, fraction) {
     const s = S
-    if (!s || !s.cfi) return
+    if (!s || !s.cfi || !s.keepProgress) return
     s.positionDirty = false
     lastPositionAt = at
     await writeReadingPosition(
@@ -162,7 +219,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
     const s = S
     if (!s) return
-    if (s.dirty && (force || at - lastStoreAt >= SAVE_MS)) {
+    if (s.keepProgress && s.dirty && (force || at - lastStoreAt >= SAVE_MS)) {
       s.dirty = false
       lastStoreAt = at
       await writeRecord()
@@ -188,6 +245,19 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!S) return
     S.dirty = true
     await flush(at, { force: true })
+  }
+
+  /** The history of the book (START, STOP): kept in the core store, one row per book. Same place twice in a row is one event */
+  async function addHistory(name, cfi, at) {
+    if (!S || !S.keepProgress || !cfi) return
+    const itemId = S.serverLibraryItemId || S.localLibraryItemId
+    if (!itemId) return
+    const progress = S.handle ? S.handle.percentOf(cfi) : null
+    await db.serial(async () => {
+      const row = (await db.store.get(COLLECTIONS.ebookHistory, itemId)) || { id: itemId, events: [] }
+      row.events = appendHistory(row.events, { name, cfi, progress, now: at })
+      await db.store.put(COLLECTIONS.ebookHistory, itemId, row)
+    })
   }
 
   // ---- sending ----
@@ -227,31 +297,154 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return out
   }
 
+  /** Remembers what was sent: the pending sentences (their done events move the cursor) and the buffer (for seeks) */
   function noteSent(list) {
-    for (const x of list) S.sent.set(x.id, { cfi: x.cfi, spine: x.spine })
+    for (const x of list) {
+      S.sent.set(x.id, { cfi: x.cfi, spine: x.spine })
+      S.buffer.push({ id: x.id, text: x.text, cfi: x.cfi, spine: x.spine, paragraph: x.paragraph })
+    }
     S.inNative += list.length
+    if (S.buffer.length > BUFFER_MAX) {
+      S.buffer.splice(0, S.buffer.length - BUFFER_MAX)
+      S.trimmed = true
+    }
   }
 
-  /** Starts a new native stream at the session's cursor (or at the start) and plays it */
-  async function restartNative() {
+  /** Index in the buffer of sentence `id` (ids ascend in the buffer: binary search), -1 when it is not there */
+  function indexOfId(id) {
+    const buf = S.buffer
+    let lo = 0
+    let hi = buf.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (buf[mid].id === id) return mid
+      if (buf[mid].id < id) lo = mid + 1
+      else hi = mid - 1
+    }
+    return -1
+  }
+
+  /**
+   * The chapter sleep reaches native as one pause before the first sentence of its spine (sent again after every restart, which
+   * clears it natively). The sentence has to be in the buffer; while it is not, the next sends are looked at (noteSent calls this).
+   */
+  async function syncPause() {
+    if (!S || !S.started) return
+    let want = null
+    if (S.pauseSpine !== null && S.pauseSpine !== undefined) {
+      // The first sentence of the spine is chosen once and kept (until a restart or a new arm): it does not move on as speech passes it
+      if (S.pauseChosen === null) {
+        const after = S.speakingId ?? S.sentenceId ?? -1
+        const hit = S.buffer.find((e) => e.id > after && e.spine >= S.pauseSpine)
+        if (!hit) return // not sent yet: noteSent looks again
+        S.pauseChosen = hit.id
+      }
+      want = S.pauseChosen
+    }
+    if (want === S.pauseSentId) return
+    S.pauseSentId = want
+    try {
+      await native('pauseBefore', { id: want })
+    } catch (e) {
+      log('readAloud: pauseBefore failed: ' + (e && e.message))
+    }
+  }
+
+  /** Starts a new native stream at `at` ({cfi, spine, atSpine}) or at the session's cursor, and plays it */
+  async function restartNative({ cfi = S.cfi, spine = S.spine, atSpine = false } = {}) {
     streamSeq++
     S.streamId = streamSeq
-    S.stream = S.handle.sentences({ startSpine: S.spine, startCfi: S.cfi || undefined })
+    S.cfi = cfi || null
+    S.spine = spine
+    S.stream = S.handle.sentences(atSpine ? { startSpine: spine, startAtSpine: true } : { startSpine: spine, startCfi: cfi || undefined })
+    // Every section from here on is whole in the buffer once the forward stream has passed it. The start section is only whole
+    // from its start place, its earlier part is the history (ttsSession.js fullFrom)
+    S.fullFrom = cfi && !atSpine ? spine + 1 : spine
     S.sent = new Map()
+    S.buffer = []
+    S.trimmed = false
     S.inNative = 0
     S.exhausted = false
     S.doneSent = false
     S.failed = false
     S.startId = null
+    S.speakingId = null
+    S.speakingDone = false
+    S.pauseChosen = null
     const first = await firstBatch()
     noteSent(first)
+    S.speakingId = S.startId // the sentence the stream starts on is the one being read until native says otherwise
     const args = { streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted }
     if (S.startId !== null) args.startId = S.startId
     S.doneSent = S.exhausted
     S.started = true
+    S.pauseSentId = null // a new stream has no pause before a sentence
     await native('restart', args)
     S.playing = true
+    await syncPause()
     await feed()
+  }
+
+  /**
+   * A seek to a sentence of the buffer: native restarts from it, with the sentences before it as history and everything the stream
+   * has sent (so the forward stream carries on from the same place, with no gap). The chapter sleep is kept (Kotlin seekToSentence).
+   */
+  async function restartFromBuffer(idx) {
+    const entry = S.buffer[idx]
+    streamSeq++
+    S.streamId = streamSeq
+    const list = S.buffer.slice(Math.max(0, idx - HISTORY_SENTENCES))
+    S.sent = new Map(S.buffer.slice(idx).map((x) => [x.id, { cfi: x.cfi, spine: x.spine }]))
+    S.inNative = list.length
+    S.startId = entry.id
+    S.speakingId = entry.id
+    S.speakingDone = false
+    S.pauseChosen = null
+    S.cfi = entry.cfi
+    S.spine = entry.spine
+    S.positionDirty = true
+    S.playing = true
+    await native('restart', { streamId: S.streamId, rate: S.rate, sentences: list.map(strip), startId: entry.id, done: S.doneSent })
+    S.pauseSentId = null
+    await syncPause()
+    await feed()
+  }
+
+  /** A restart that is not a buffer seek: a chapter sleep is cleared (Kotlin reset) unless `keepSleep` (a skip) */
+  async function restartAt(target, keepSleep = false) {
+    if (!keepSleep) {
+      S.pauseSpine = null
+      toTts(() => tts.resetChapter())
+    }
+    const spine = target.spine ?? (target.cfi ? S.handle.spineOf(target.cfi) : S.spine)
+    await restartNative({ cfi: target.cfi || null, spine, atSpine: !!target.atSpine })
+  }
+
+  /** Jumps to a place: the buffer when it has it (the chapter sleep stays), else the book is read again from there */
+  async function seekTo(target, { keepSleep = false } = {}) {
+    const idx = bufferIndexOf(target)
+    if (idx >= 0) return restartFromBuffer(idx)
+    return restartAt(target, keepSleep)
+  }
+
+  /**
+   * Index in the buffer of the first sentence at or after `target` ({cfi, spine} or {spine, atSpine}), -1 when the buffer cannot
+   * say so: the target's section has to be whole in the buffer (the forward stream has passed it), and not too far from the end.
+   */
+  function bufferIndexOf(t) {
+    const buf = S.buffer
+    if (!S.handle || !buf.length || t.spine < S.fullFrom) return -1
+    const complete = S.exhausted || buf[buf.length - 1].spine > t.spine
+    if (!complete) return -1
+    let idx
+    if (t.atSpine || !t.cfi) {
+      idx = buf.findIndex((e) => e.spine === t.spine)
+      if (idx < 0 || (idx === 0 && S.trimmed)) return -1
+    } else {
+      idx = buf.findIndex((e) => e.spine > t.spine || (e.spine === t.spine && S.handle.compare(e.cfi, t.cfi) >= 0))
+      if (idx < 0) return -1
+    }
+    return buf.length - idx > MAX_SLICE ? -1 : idx
   }
 
   /** Tops the native queue up while the stream has more: never the whole book at once */
@@ -261,6 +454,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       noteSent(batch)
       await native('speak', { streamId: S.streamId, sentences: batch.map(strip), done: S.exhausted })
       S.doneSent = S.exhausted
+      await syncPause()
     }
   }
 
@@ -278,7 +472,35 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   const openHandle = (ids, savedLocations) => ebook.open(openArgs(ids), { savedLocations: savedLocations || null })
 
   function newSession(ids, extra) {
-    return { ...ids, cfi: null, spine: 0, sentenceId: null, percent: null, fraction: null, rate, playing: false, started: false, handle: null, sent: new Map(), inNative: 0, positionDirty: false, dirty: false, ...extra }
+    return {
+      ...ids,
+      cfi: null,
+      spine: 0,
+      sentenceId: null,
+      percent: null,
+      fraction: null,
+      rate,
+      playing: false,
+      started: false,
+      keepProgress: true,
+      handle: null,
+      sent: new Map(),
+      buffer: [],
+      trimmed: false,
+      inNative: 0,
+      speakingId: null,
+      speakingDone: false,
+      pauseSpine: null,
+      pauseSentId: null,
+      pauseChosen: null,
+      chapters: [],
+      chapterIndex: -1,
+      intoChapter: 0,
+      preview: null,
+      positionDirty: false,
+      dirty: false,
+      ...extra
+    }
   }
 
   /** Forgets the session in this core: the timer, the book, the record. Native must be stopped already (or never started) */
@@ -290,6 +512,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const h = S && S.handle
     if (S) {
       S.sent = new Map()
+      S.buffer = []
       S.stream = null
       S.handle = null
     }
@@ -302,25 +525,33 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     await forgetRecord()
   }
 
+  /** Loads the book's chapters into the session (from its table of contents, once the book is open) */
+  function setChapters() {
+    S.chapters = S.handle.chapters().map((c) => ({ id: c.id, title: c.title, spine: c.spine }))
+    S.chapterIndex = chapterIndexOf(S.spine)
+  }
+
   /** A new session from `req.cfi` or the start of the book. A running session of another book is stopped first */
   async function startFresh(req) {
     const ids = bookIds(req)
     if (S) await stop()
     const handle = await openHandle(ids, req.savedLocations)
-    S = newSession(ids, { cfi: req.cfi || null, spine: req.cfi ? handle.spineOf(req.cfi) : 0, handle })
+    S = newSession(ids, { cfi: req.cfi || null, spine: req.cfi ? handle.spineOf(req.cfi) : 0, handle, keepProgress: req.keepProgress !== false, rate })
+    setChapters()
     try {
-      await restartNative()
+      await restartNative({ cfi: S.cfi, spine: S.spine })
     } catch (e) {
       await forget()
       throw e
     }
+    await addHistory(EVENT.START, S.cfi, now())
     await saveNow(now())
     return stateOf()
   }
 
   /**
    * Carries on from the session's cursor: a paused running session plays again; a restored one (after a core restart, or paused
-   * before its book was opened here) opens the book and restarts native at the saved sentence.
+   * before its book was opened here) opens the book (or keeps the one preview opened) and restarts native at the saved sentence.
    */
   async function resumeSession(req) {
     if (!S) throw new Error('nothing to resume')
@@ -332,9 +563,14 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       }
       return stateOf()
     }
-    S.handle = await openHandle(S, req && req.savedLocations)
+    if (!S.handle) {
+      S.handle = await openHandle(S, req && req.savedLocations)
+      setChapters()
+    }
     S.spine = S.cfi ? S.handle.spineOf(S.cfi) : S.spine
-    await restartNative()
+    S.preview = null
+    await restartNative({ cfi: S.cfi, spine: S.spine })
+    await addHistory(EVENT.START, S.cfi, now())
     await saveNow(now())
     return stateOf()
   }
@@ -354,6 +590,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
         log('readAloud: pause failed: ' + (e && e.message))
       }
       S.playing = false
+      await addHistory(EVENT.STOP, S.cfi, now())
     }
     await saveNow(now())
     return stateOf()
@@ -376,6 +613,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const r = Number(value)
     if (!(r > 0)) return stateOf()
     rate = r
+    await writeRate().catch((e) => log('readAloud: the speed not saved: ' + (e && e.message)))
     if (S) {
       S.rate = r
       // While it plays, the speed goes to native now; `play` with the same state keeps it playing
@@ -391,8 +629,274 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return stateOf()
   }
 
+  // ---- chapters ----
+  /** Index of the last chapter that starts at or before `spine` (-1 before the first) */
+  function chapterIndexOf(spine) {
+    const chapters = S ? S.chapters : []
+    let index = -1
+    for (let i = 0; i < chapters.length && chapters[i].spine <= spine; i++) index = i
+    return index
+  }
+
+  /** Where chapter `index` starts and ends in the book as percentages, from the locations. 0/0 when not known (ttsSession.js chapterRange) */
+  function chapterRangeOf(index) {
+    if (!S || !S.handle || index < 0 || !S.chapters[index]) return { start: 0, end: 0 }
+    const start = S.handle.percentOfSpine(S.chapters[index].spine)
+    const next = S.chapters[index + 1]
+    const end = next ? S.handle.percentOfSpine(next.spine) : 1
+    if (start === null || end === null || end <= start) return { start: 0, end: 0 }
+    return { start: start * 100, end: end * 100 }
+  }
+
+  /** The chapter of the sentence being read: a change restarts the count of sentences into it (ttsSession.js updateCurrentChapter) */
+  function updateChapter(spine) {
+    const index = chapterIndexOf(spine)
+    if (index !== S.chapterIndex) {
+      S.chapterIndex = index
+      S.intoChapter = 0
+    }
+    S.intoChapter++
+  }
+
+  // ---- moving the cursor ----
+  /**
+   * A reader of the sentences around the buffer, by absolute index: negative and past-the-end indexes are read from the book
+   * (the sentences after the buffer, the sentences before it with the earlier sections). Returns null past either end of the book.
+   */
+  function sentenceReader() {
+    const buf = S.buffer
+    const first = buf[0]
+    const last = buf[buf.length - 1]
+    const fwd = []
+    const bwd = []
+    let fwdIt = null
+    let bwdIt = null
+    async function* after() {
+      let seen = false
+      for await (const s of S.handle.sentences({ startSpine: last.spine, startCfi: last.cfi })) {
+        if (!seen) {
+          if (s.atStart) seen = true
+          continue
+        }
+        yield s
+      }
+    }
+    async function* before() {
+      for await (const block of S.handle.earlier({ spine: first.spine, cfi: first.cfi })) {
+        for (let i = block.sentences.length - 1; i >= 0; i--) yield block.sentences[i]
+      }
+    }
+    return async (i) => {
+      if (i >= 0 && i < buf.length) return buf[i]
+      if (i >= buf.length) {
+        fwdIt = fwdIt || after()
+        while (fwd.length < i - buf.length + 1) {
+          const r = await fwdIt.next()
+          if (r.done) return null
+          fwd.push(r.value)
+        }
+        return fwd[i - buf.length]
+      }
+      bwdIt = bwdIt || before()
+      while (bwd.length < -i) {
+        const r = await bwdIt.next()
+        if (r.done) return null
+        bwd.push(r.value)
+      }
+      return bwd[-i - 1]
+    }
+  }
+
+  /** `n` sentences from `idx` (n < 0 backwards), stopping at the ends of the book */
+  async function stepSentences(at, idx, n) {
+    const dir = Math.sign(n)
+    let i = idx
+    for (let k = 0; k < Math.abs(n); k++) {
+      if (!(await at(i + dir))) break
+      i += dir
+    }
+    return i
+  }
+
+  /** `n` paragraphs from `idx`, as Kotlin's skip("paragraph") (TtsController.kt:441-460) */
+  async function stepParagraphs(at, idx, n) {
+    let i = idx
+    for (let k = 0; k < Math.abs(n); k++) {
+      if (n > 0) {
+        const cur = await at(i)
+        if (!cur) break
+        let j = i
+        while ((await at(j + 1))?.paragraph === cur.paragraph) j++
+        if (!(await at(j + 1))) break
+        i = j + 1
+      } else {
+        const cur = await at(i)
+        const prev = await at(i - 1)
+        if (!cur || !prev) break
+        // The start of the current paragraph, or of the previous one when already at the start
+        const p = prev.paragraph === cur.paragraph ? cur.paragraph : prev.paragraph
+        let j = i - 1
+        while ((await at(j - 1))?.paragraph === p) j--
+        i = j
+      }
+    }
+    return i
+  }
+
+  /** Moves by `count` sentences or paragraphs from the sentence being read (Kotlin skip, TtsController.kt:438-472). The chapter sleep stays */
+  async function skip(by, count) {
+    if (!S || !S.started) return stateOf()
+    const n = Math.trunc(Number(count)) || 0
+    if (!n) return stateOf()
+    // The sentence being read, or the one after it when that one has finished
+    const baseId = S.speakingId === null ? null : S.speakingDone ? S.speakingId + 1 : S.speakingId
+    const base = baseId === null ? -1 : indexOfId(baseId)
+    if (base < 0) return stateOf()
+    const at = sentenceReader()
+    const target = by === 'paragraph' ? await stepParagraphs(at, base, n) : await stepSentences(at, base, n)
+    if (target === base) return stateOf()
+    const idx = target >= 0 && target < S.buffer.length ? target : -1
+    if (idx >= 0) return restartFromBuffer(idx)
+    const entry = await at(target)
+    if (!entry) return stateOf()
+    await restartAt({ cfi: entry.cfi, spine: entry.spine }, true)
+    return stateOf()
+  }
+
+  /** Jump to the text the reader shows: from the top of the page `cfi` (ttsSession.js readFrom) */
+  async function readFrom(cfi) {
+    if (!S || !S.started || !S.handle || !cfi) return stateOf()
+    await seekTo({ cfi, spine: S.handle.spineOf(cfi) })
+    if (!S.playing) await play()
+    return stateOf()
+  }
+
+  async function play() {
+    if (!S || !S.started || S.playing) return stateOf()
+    await native('play', { rate: S.rate })
+    S.playing = true
+    await saveNow(now())
+    return stateOf()
+  }
+
+  /** The start of chapter `index` (ttsSession.js jumpToChapter) */
+  async function jumpToChapter(index) {
+    const chapter = S && S.chapters[index]
+    if (!chapter || !S.started) return stateOf()
+    const idx = bufferIndexOf({ spine: chapter.spine, atSpine: true })
+    if (idx >= 0) return restartFromBuffer(idx)
+    await restartAt({ spine: chapter.spine, atSpine: true }, false)
+    return stateOf()
+  }
+
+  /** @param {number} direction 1 = next chapter, -1 = the start of this chapter (or of the previous one when near the start) */
+  async function skipChapter(direction) {
+    if (!S || !S.chapters.length) return stateOf()
+    const current = S.chapterIndex
+    if (direction > 0) return jumpToChapter(current + 1)
+    // Already into this chapter: go to its start. Otherwise the previous chapter.
+    if (current >= 0 && S.intoChapter > 3) return jumpToChapter(current)
+    return jumpToChapter(Math.max(current - 1, 0))
+  }
+
+  /** @param {number} percent 0-100 of the whole book; needs the locations (nothing happens while they are not known) */
+  async function seekToPercent(percent) {
+    if (!S || !S.started || !S.handle) return stateOf()
+    const cfi = S.handle.cfiFromPercent(Math.min(Math.max(Number(percent) || 0, 0), 100) / 100)
+    if (!cfi) return stateOf()
+    await seekTo({ cfi, spine: S.handle.spineOf(cfi) })
+    return stateOf()
+  }
+
+  /** @param {number} percent 0-100 within the current chapter */
+  async function seekToPercentInChapter(percent) {
+    const { start, end } = S ? chapterRangeOf(S.chapterIndex) : { start: 0, end: 0 }
+    if (end <= start) return seekToPercent(percent)
+    return seekToPercent(start + (Math.min(Math.max(Number(percent) || 0, 0), 100) / 100) * (end - start))
+  }
+
+  /** Chapter sleep: native pauses before the first sentence of `untilSpine` (null: cancel). Called by tts.js (the owner of the sleep) */
+  async function armChapter(untilSpine) {
+    return run(async () => {
+      if (!S || !S.started) return OFF
+      S.pauseSpine = untilSpine === null || untilSpine === undefined ? null : untilSpine
+      S.pauseChosen = null
+      await syncPause()
+      return { ok: true }
+    })
+  }
+
+  // ---- the preview of a restored session (on demand: nothing is opened until it is asked for) ----
+  /**
+   * The book is opened to show a restored (paused) session: the sentences around the cursor, the chapters and where the cursor is in
+   * them. Nothing is sent to native. A later resume uses the same open book. Answers the preview state: {state: 'ready' | 'failed'
+   * | 'none', ...}.
+   */
+  async function preview() {
+    if (!S) return { state: 'none' }
+    if (S.started) return previewOf()
+    if (S.preview && S.preview.state === 'ready') return previewOf()
+    let timer = null
+    const timeout = new Promise((resolve) => {
+      timer = setTimer(resolve, PREVIEW_TIMEOUT_MS)
+    })
+    try {
+      const opened = S.handle ? Promise.resolve(S.handle) : openHandle(S, null)
+      const handle = await Promise.race([opened, timeout.then(() => null)])
+      if (!handle) {
+        log('readAloud: the restored session did not open in time, showing the cover')
+        if (S && !S.handle) opened.then((h) => h && h.close?.()).catch(() => {})
+        S.preview = { state: 'failed' }
+        return previewOf()
+      }
+      if (!S) return { state: 'none' }
+      if (!S.handle) {
+        S.handle = handle
+        setChapters()
+      }
+      const { items, currentId } = await previewSentences(S.handle, S.spine, S.cfi)
+      S.preview = { state: 'ready', items, currentId }
+    } catch (e) {
+      log('readAloud: failed to show the restored session: ' + (e && e.message))
+      if (S) S.preview = { state: 'failed' }
+    } finally {
+      clearTimer(timer)
+    }
+    return previewOf()
+  }
+
+  /** The sentences around the cursor, as the speech view lists them: { items: [{id, text, paragraph}], currentId } */
+  async function previewSentences(handle, startSpine, startCfi) {
+    const all = []
+    let startIndex = -1
+    for await (const sentence of handle.sentences({ startSpine, startCfi: startCfi || undefined })) {
+      all.push({ id: sentence.id, text: sentence.text, paragraph: sentence.paragraph })
+      if (sentence.atStart) startIndex = all.length - 1
+      if (startIndex >= 0 && all.length - 1 - startIndex >= PREVIEW_AFTER) break
+    }
+    // The cursor was past the end of the book: the last sentence is the one it stopped at
+    const at = startIndex >= 0 ? startIndex : all.length - 1
+    return { items: all.slice(Math.max(0, at - PREVIEW_BEFORE)), currentId: at >= 0 ? all[at].id : null }
+  }
+
+  function previewOf() {
+    if (!S) return { state: 'none' }
+    if (!S.preview) return { state: 'loading' }
+    if (S.preview.state !== 'ready') return { state: S.preview.state }
+    return { state: 'ready', items: S.preview.items, currentId: S.preview.currentId, ...chaptersView() }
+  }
+
+  function chaptersView() {
+    return {
+      chapters: S.chapters.map((c) => ({ id: c.id, title: c.title, spine: c.spine })),
+      chapterIndex: S.chapterIndex,
+      chapterRange: chapterRangeOf(S.chapterIndex)
+    }
+  }
+
   function stateOf() {
     if (!S) return { active: false, playing: false, rate }
+    const range = chapterRangeOf(S.chapterIndex)
     return {
       active: true,
       restored: !S.started,
@@ -406,13 +910,21 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       sentenceId: S.sentenceId,
       percent: S.percent,
       rate: S.rate,
-      failed: !!S.failed
+      failed: !!S.failed,
+      keepProgress: S.keepProgress,
+      chapters: S.chapters.map((c) => ({ id: c.id, title: c.title, spine: c.spine })),
+      currentChapterIndex: S.chapterIndex,
+      chapterStart: range.start,
+      chapterEnd: range.end,
+      chapterSleep: S.pauseSpine ?? null
     }
   }
 
   // ---- events from native ----
   async function onSentenceStart(d) {
     if (!S || !S.started) return
+    S.speakingId = typeof d.id === 'number' ? d.id : S.speakingId
+    S.speakingDone = false
     S.inNative = typeof d.queued === 'number' ? d.queued : S.inNative
     if (S.inNative <= LOW_WATER) await feed()
   }
@@ -425,12 +937,18 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (entry) {
       S.sent.delete(d.id)
       S.sentenceId = d.id
+      if (d.id === S.speakingId) S.speakingDone = true
       S.cfi = entry.cfi
       S.spine = entry.spine
       const fraction = S.handle ? S.handle.percentOf(entry.cfi) : null
       S.fraction = fraction
       if (fraction !== null) S.percent = fraction * 100
+      updateChapter(entry.spine)
       S.positionDirty = true
+      // The sleep timer hears what comes next (its chapter pause clears once the next sentence is in a later section)
+      const idx = indexOfId(d.id)
+      const next = idx >= 0 ? S.buffer[idx + 1] : null
+      toTts(() => tts.sentenceDone(next ? next.spine : null))
       await changed(at)
     }
     if (S && S.inNative <= LOW_WATER) await feed()
@@ -444,6 +962,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       return forget()
     }
     S.playing = !!d.playing
+    if (!S.playing) await addHistory(EVENT.STOP, S.cfi, at0(t))
     return saveNow(at0(t))
   }
 
@@ -462,15 +981,18 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   }
 
   // ---- startup: the switch and the saved session ----
-  /** The saved session comes back paused. Nothing is opened or sent until resume() or begin() */
+  /** The saved session comes back paused. Nothing is opened or sent until resume() or begin() (or preview() to show it) */
   async function restore() {
+    const savedRate = await db.serial(() => db.store.get(COLLECTIONS.readAloud, RATE_KEY))
+    if (savedRate && savedRate.rate > 0) rate = savedRate.rate
     const rec = await db.serial(() => db.store.get(COLLECTIONS.readAloud, KEY))
     if (!rec || !rec.cfi || (!rec.localLibraryItemId && !rec.serverLibraryItemId)) return stateOf()
     streamSeq = Math.max(streamSeq, rec.streamSeq || 0)
-    if (rec.rate > 0) rate = rec.rate
+    // The speed the app saved wins; a session restored without one (the watch started it) keeps its own
+    if (!(savedRate && savedRate.rate > 0) && rec.rate > 0) rate = rec.rate
     S = newSession(
       { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '' },
-      { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate }
+      { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false }
     )
     return stateOf()
   }
@@ -500,11 +1022,26 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     begin: (req) => run(() => begin(req || {})),
     /** A new session, from `req.cfi` or the start. Ignores a saved place */
     startFresh: (req) => run(() => startFresh(req || {})),
-    /** Carries on from the cursor (a restored session opens its book again) */
+    /** Carries on from the cursor (a restored session opens its book again, or the one preview opened) */
     resume: (req) => run(() => resumeSession(req || {})),
     pause: () => run(pause),
+    play: () => run(play),
     stop: () => run(stop),
     setRate: (r) => run(() => setRate(r)),
+    /** The paused session's sentences around the cursor, and its chapters (opens the book, sends nothing) */
+    preview: () => run(preview),
+    /** Moves to the text the reader shows from `cfi` */
+    readFrom: (cfi) => run(() => readFrom(cfi)),
+    /** Moves by `count` sentences ('sentence') or paragraphs ('paragraph'); negative counts go back */
+    skip: (by, count) => run(() => skip(by, count)),
+    jumpToChapter: (index) => run(() => jumpToChapter(index)),
+    skipChapter: (direction) => run(() => skipChapter(direction)),
+    seekToPercent: (percent) => run(() => seekToPercent(percent)),
+    seekToPercentInChapter: (percent) => run(() => seekToPercentInChapter(percent)),
+    /** The chapter sleep (tts.js owns it): native pauses before `untilSpine`; null cancels */
+    armChapter: (untilSpine) => armChapter(untilSpine),
+    /** True while a session runs in this core (tts.js sends its pause through here instead of the old native connector) */
+    active: () => !!S && S.started === true,
     /** For the UI and the tests (no gate: the state as it is in this core) */
     state: () => stateOf()
   }

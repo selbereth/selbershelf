@@ -11,7 +11,7 @@ const FOOTNOTE_TYPES = ['noteref', 'footnote', 'endnote', 'rearnote', 'note']
 const FOOTNOTE_ROLES = ['doc-noteref', 'doc-footnote', 'doc-endnote']
 const MAX_SENTENCE_LENGTH = 1000
 // Sentences before the start location that are kept so the listener can rewind
-const HISTORY_SENTENCES = 60
+export const HISTORY_SENTENCES = 60
 // A book has to fit in memory twice (here and in the native queue): stop at an absurd size
 const MAX_SENTENCES = 250000
 

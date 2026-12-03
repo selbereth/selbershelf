@@ -37,7 +37,12 @@ export const MIN_REMAINING_MS = 1000 // TtsService.kt:229 adjust: coerceAtLeast(
 
 const msOf = (v) => Math.round(Number(v) || 0)
 
-export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}, emitToUi = () => {} } = {}) {
+/**
+ * `engine` (optional) is the core's read-aloud session (readAloud.js): {active(), pause(), armChapter(untilSpine)}. While it is
+ * running, the pause and the chapter pause go to it instead of the native `tts` connector, so this module stays the only owner of
+ * the sleep state and the session never needs a sleep of its own.
+ */
+export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}, emitToUi = () => {}, engine = null } = {}) {
   // Kotlin fields: sleepEndsAt (TtsService.kt:207), controller.sleepUntilSpine (TtsController.kt:69)
   const S = { endMs: 0, untilSpine: null }
   let gate = Promise.resolve(false) // the switch, read once by start()
@@ -61,7 +66,10 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
       log(`tts: ${connector}.${method} failed: ${e && e.message}`)
       return undefined
     })
-  const pause = () => native('tts', 'pause', { reason: 'sleep' }) // TtsService.kt:210 controller.pause("sleep")
+  const usesEngine = () => !!engine && engine.active() === true
+  const pause = () => (usesEngine() ? engine.pause() : native('tts', 'pause', { reason: 'sleep' })) // TtsService.kt:210 controller.pause("sleep")
+  /** The native chapter pause (TtsController.sleepUntilSpine), or the session's pause before the first sentence of that spine */
+  const armChapter = (untilSpine) => (usesEngine() ? engine.armChapter(untilSpine) : native('tts', 'armChapterSleep', { untilSpine }))
   const emitState = (remainingMs, running, atChapterEnd) =>
     emitToUi('ttsSleepTimer', { remainingMs, running, atChapterEnd }) // TtsService.kt:140-142 onSleepTimer
 
@@ -77,7 +85,7 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
   async function clear() {
     await tick.stop(TICK_ID)
     S.endMs = 0
-    if (S.untilSpine !== null) await native('tts', 'armChapterSleep', { untilSpine: null }) // TtsService.kt:235 controller.sleepUntilSpine = null
+    if (S.untilSpine !== null) await armChapter(null) // TtsService.kt:235 controller.sleepUntilSpine = null
     S.untilSpine = null
   }
 
@@ -103,7 +111,7 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
     let until = untilSpine === null || untilSpine === undefined ? (currentSpine == null ? null : currentSpine + 1) : untilSpine
     if (until !== null) until = Math.min(until, INT_MAX) // TtsService.kt:225 coerceAtMost(Int.MAX_VALUE)
     S.untilSpine = until
-    if (until !== null) await native('tts', 'armChapterSleep', { untilSpine: until }) // :224 controller.sleepUntilSpine = ...
+    if (until !== null) await armChapter(until) // :224 controller.sleepUntilSpine = ...
     emitState(0, until !== null, true) // :225-226 onSleepTimer(0, untilSpine != null, true)
     return true
   }
@@ -179,6 +187,8 @@ export function ttsModule(bridge, { tick, now = () => Date.now(), log = () => {}
     state: () => ({ ...S }),
     /** Tests: the expiry and the chapter pause without a native event */
     expireNow: () => run(expire),
-    sentenceDone: (nextSpine) => run(() => onSentenceDone(nextSpine))
+    sentenceDone: (nextSpine) => run(() => onSentenceDone(nextSpine)),
+    /** The read-aloud session was restarted (a seek): a chapter sleep is cleared, as Kotlin's reset() does (TtsController.kt:514-516) */
+    resetChapter: () => run(onReset)
   }
 }

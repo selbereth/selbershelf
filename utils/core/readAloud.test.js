@@ -20,7 +20,7 @@ const settle = async () => {
 }
 
 /** Fake EPUB: the handle's sentences start like ttsSentences.js (two sentences of history, the start flagged) */
-function fakeEbook({ known = false, failOpen = null, failAt = null } = {}) {
+function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false } = {}) {
   const opens = []
   const streams = []
   const handles = []
@@ -30,21 +30,28 @@ function fakeEbook({ known = false, failOpen = null, failAt = null } = {}) {
     handles,
     async open(args, opts = {}) {
       if (failOpen) throw new Error(failOpen)
+      if (hang) await new Promise(() => {})
       opens.push({ args, opts })
       const handle = {
         closed: false,
         spineOf: (cfi) => (SENTENCES.find((s) => s.cfi === cfi) || { spine: 0 }).spine,
         percentOf: (cfi) => (known && cfi ? (Number(cfi.slice(1)) + 1) / N : null),
+        percentOfSpine: (spine) => (known ? (SENTENCES.findIndex((s) => s.spine === spine) + 1) / N : null),
+        cfiFromPercent: (f) => (known ? 'c' + Math.min(N - 1, Math.round(f * N) - 1) : null),
+        compare: (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
+        chapters: () => CHAPTERS,
+        earlier: (o) => earlierBlocks(o),
         close() {
           this.closed = true
         },
         sentences(o = {}) {
           streams.push(o)
-          const k = o.startCfi ? SENTENCES.findIndex((s) => s.cfi === o.startCfi) : -1
+          const k = o.startCfi ? SENTENCES.findIndex((s) => s.cfi === o.startCfi) : o.startAtSpine ? SENTENCES.findIndex((s) => s.spine === o.startSpine) : -1
+          const from = k < 0 ? (o.startSpine ? SENTENCES.findIndex((s) => s.spine === o.startSpine) : 0) : k
           return (async function* () {
-            for (let i = k < 0 ? 0 : Math.max(0, k - 2); i < N; i++) {
+            for (let i = k < 0 ? Math.max(0, from) : Math.max(0, k - 2); i < N; i++) {
               if (failAt !== null && i === failAt) throw new Error('the text failed')
-              yield { id: i, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: SENTENCES[i].spine, paragraph: 1, ...(i === k ? { atStart: true } : {}) }
+              yield { id: i, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: SENTENCES[i].spine, paragraph: Math.floor(i / 5) + 1, ...(i === (k < 0 ? from : k) ? { atStart: true } : {}) }
             }
           })()
         }
@@ -54,6 +61,21 @@ function fakeEbook({ known = false, failOpen = null, failAt = null } = {}) {
     }
   }
   return ebook
+}
+
+const CHAPTERS = [
+  { id: 'c1', title: 'One', spine: 1, href: 'a' },
+  { id: 'c2', title: 'Two', spine: 2, href: 'b' }
+]
+
+/** Fake earlierSections: blocks per spine item, last first, the sentences before the place (not the place itself) */
+async function* earlierBlocks({ spine, cfi }) {
+  const k = SENTENCES.findIndex((s) => s.cfi === cfi)
+  for (let sp = spine; sp >= 0; sp--) {
+    const sentences = []
+    for (let i = 0; i < (k < 0 ? N : k); i++) if (SENTENCES[i].spine === sp) sentences.push({ id: -1, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: sp, paragraph: Math.floor(i / 5) + 1 })
+    yield { spine: sp, sentences }
+  }
 }
 
 /** Fake native: the readAloud calls go to `calls`; its queue holds the ids it would speak; events are sent by the test */
@@ -161,12 +183,13 @@ function fakeTimers() {
 }
 
 /** A core with the module on (or off) and the fakes. `saved` is a session record already in the store */
-async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000 } = {}) {
+async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null } = {}) {
   const clock = { t: now }
   const native = fakeNative({ coreRead, failCalls })
-  const ebook = fakeEbook({ known, failOpen, failAt })
+  const ebook = fakeEbook({ known, failOpen, failAt, hang })
   const dbx = fakeDb(rows)
   dbx.clock.t = clock.t
+  if (rateSaved) dbx.data.set('readAloud/rate', { rate: rateSaved })
   if (saved) dbx.data.set('readAloud/' + KEY, JSON.parse(JSON.stringify(saved)))
   const progress = fakeProgress({ failServer })
   const timers = fakeTimers()
@@ -178,7 +201,8 @@ async function setup({ coreRead = true, known = false, rows, failServer = null, 
     now: () => clock.t,
     log: (m) => logs.push(m),
     setTimer: timers.set,
-    clearTimer: timers.clear
+    clearTimer: timers.clear,
+    tts
   })
   mod.start()
   await mod.ready()
@@ -511,6 +535,167 @@ await test('the timers and the stored record go away when stopped (no timer left
   await t.timers.fire()
   assert.strictEqual(t.dbx.writes.local.length, before)
   assert.strictEqual(t.timers.pending(), 0)
+})
+
+// ---- S3b: seeks, skips, chapters, chapter sleep, speed, preview, history ----
+const sentIds = (c) => c.args.sentences.map((x) => x.id)
+
+await test('a skip by sentence moves from the sentence being read, inside the buffer: no book read, the chapter sleep stays', async () => {
+  const sleep = { sentenceDone: [], resets: 0 }
+  const t = await setup({ tts: { sentenceDone: (n) => sleep.sentenceDone.push(n), resetChapter: () => sleep.resets++ } })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await t.mod.armChapter(2)
+  await t.native.step(3, t.clock.t)
+  const opens = t.ebook.streams.length
+  await t.mod.skip('sentence', 2)
+  const last = t.native.callsOf('restart').at(-1).args
+  // 3 sentences were spoken (10, 11, 12): the one being read is 13, two on is 15
+  assert.strictEqual(last.startId, 15)
+  assert.strictEqual(t.ebook.streams.length, opens, 'nothing read from the book')
+  assert.strictEqual(sleep.resets, 0, 'a skip does not clear the chapter sleep')
+  assert.strictEqual(t.native.callsOf('pauseBefore').length, 0, 'the sentence of the chapter is not queued yet')
+  for (let i = 0; i < 30 && t.native.queue.length; i++) await t.native.step(CHUNK, t.clock.t)
+  assert.deepStrictEqual(t.native.callsOf('pauseBefore').map((c) => c.args), [{ id: 150 }], 'the chapter pause is sent once it is queued')
+})
+
+await test('a skip by paragraph goes to the first sentence of the next paragraph; back goes to the start of this one, or of the previous one from its start (Kotlin skip)', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c12' }) // paragraph 3 holds 10-14, so 12 is in its middle
+  await t.mod.skip('paragraph', 1)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 15, 'paragraph 4 starts at 15')
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 10, 'at the start of paragraph 4: back is paragraph 3')
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 5, 'at the start of paragraph 3: back is paragraph 2')
+  const u = await setup()
+  await u.mod.startFresh({ ...LOCAL, cfi: 'c12' })
+  await u.mod.skip('paragraph', -1)
+  assert.strictEqual(u.native.callsOf('restart').at(-1).args.startId, 10, 'the middle of a paragraph: back to its start')
+})
+
+await test('a rewind past the buffer reads the earlier sections and restarts at that sentence with its history', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c200' }) // spine 2; buffer begins at 198
+  const r = await t.mod.skip('sentence', -150)
+  const restart = t.native.callsOf('restart').at(-1).args
+  const streamStart = t.ebook.streams.at(-1)
+  assert.strictEqual(streamStart.startCfi, 'c50', 'the restart reads from the target sentence')
+  assert.ok(restart.sentences.length > 0)
+  assert.ok(r.cfi === 'c50' || r.cfi === 'c200', 'answers the state')
+})
+
+await test('seekToPercent needs the locations: without them nothing moves; with them the restart is at that place', async () => {
+  const t = await setup({ known: false })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  const before = t.native.callsOf('restart').length
+  await t.mod.seekToPercent(50)
+  assert.strictEqual(t.native.callsOf('restart').length, before, 'no locations, no seek')
+
+  const k = await setup({ known: true })
+  await k.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await k.mod.seekToPercent(50)
+  const restart = k.native.callsOf('restart').at(-1).args
+  assert.strictEqual(restart.sentences[restart.sentences.length - 1].id >= 149, true, 'the seek sends the text from the place on')
+  assert.strictEqual(k.ebook.streams.at(-1).startCfi, 'c149', '50% of 300 sentences is the 150th')
+})
+
+await test('a chapter jump restarts at the first sentence of the chapter; the chapter sleep is cleared (a restart, not a buffer seek)', async () => {
+  const sleep = { resets: 0 }
+  const t = await setup({ tts: { sentenceDone: () => {}, resetChapter: () => sleep.resets++ } })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  const st = t.mod.state()
+  assert.deepStrictEqual(st.chapters.map((c) => c.title), ['One', 'Two'])
+  assert.strictEqual(st.currentChapterIndex, 0)
+  await t.mod.jumpToChapter(1)
+  const restart = t.native.callsOf('restart').at(-1).args
+  assert.strictEqual(restart.startId, 150)
+  assert.strictEqual(sleep.resets, 1)
+  assert.strictEqual(t.mod.state().currentChapterIndex, 0, 'the chapter is only known once its sentence is spoken')
+  await t.native.step(1, t.clock.t)
+  assert.strictEqual(t.mod.state().currentChapterIndex, 1)
+})
+
+await test('skipChapter: a chapter start when already well into the chapter, else the previous chapter (ttsSession.js skipChapter)', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c160' }) // chapter 2
+  await t.native.step(6, t.clock.t) // 6 sentences into chapter 2
+  await t.mod.skipChapter(-1)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 150, 'more than 3 in: the start of this chapter')
+})
+
+await test('the chapter sleep: the core arms a pause before the first sentence of the spine; cancelling sends id null', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await t.mod.armChapter(2)
+  assert.strictEqual(t.native.callsOf('pauseBefore').length, 0, 'not sent yet: the sentence is not in the native queue')
+  for (let i = 0; i < 30 && t.native.queue.length; i++) await t.native.step(CHUNK, t.clock.t)
+  const pb = t.native.callsOf('pauseBefore')
+  assert.deepStrictEqual(pb.map((c) => c.args), [{ id: 150 }], 'the pause is sent once the sentence is queued')
+  await t.mod.armChapter(null)
+  assert.deepStrictEqual(t.native.callsOf('pauseBefore').at(-1).args, { id: null })
+})
+
+await test('a chapter sleep whose sentence is already queued is sent at once: the next sentence of that spine', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await t.mod.armChapter(1) // spine 1 is where the reading is: the next sentence (11) is the first one of it
+  assert.deepStrictEqual(t.native.callsOf('pauseBefore').map((c) => c.args), [{ id: 11 }])
+})
+
+await test('the speed is kept in the core store: a new session starts with the saved one, and a change is written', async () => {
+  const t = await setup({ rateSaved: 1.7 })
+  assert.strictEqual(t.mod.state().rate, 1.7)
+  await t.mod.setRate(2.2)
+  assert.deepStrictEqual(t.dbx.data.get('readAloud/rate'), { rate: 2.2 })
+  assert.strictEqual(t.mod.state().rate, 2.2)
+})
+
+await test('a start writes a START mark in the history of the book, a pause a STOP at the same place', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  const hist = t.dbx.data.get('ebookHistory/local-1')
+  assert.deepStrictEqual(hist.events.map((e) => e.name), ['Start'])
+  await t.mod.pause()
+  const after = t.dbx.data.get('ebookHistory/local-1')
+  assert.deepStrictEqual(after.events.map((e) => [e.name, e.cfi]), [['Stop', 'c10']], 'the same place: one event, the newer name')
+})
+
+await test('no history is written when progress is not kept for the book', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10', keepProgress: false })
+  await t.mod.pause()
+  assert.strictEqual(t.dbx.data.get('ebookHistory/local-1'), undefined)
+})
+
+await test('preview of a restored session opens the book once, shows the sentences around the cursor and the chapters, and sends nothing', async () => {
+  const t = await setup({ saved: savedRecord({ playing: false, cfi: 'c160', spine: 2 }) })
+  const p = await t.mod.preview()
+  assert.strictEqual(p.state, 'ready')
+  assert.strictEqual(p.currentId, 160)
+  assert.strictEqual(p.items[0].id, 158, 'the fake book gives two sentences before the cursor (the real one gives up to PREVIEW_BEFORE)')
+  assert.strictEqual(p.chapterIndex, 1)
+  assert.strictEqual(t.native.calls.length, 0, 'nothing sent to native')
+  assert.strictEqual(t.ebook.opens.length, 1)
+  await t.mod.resume()
+  assert.strictEqual(t.ebook.opens.length, 1, 'play uses the book the preview opened')
+  assert.strictEqual(t.native.callsOf('restart').length, 1)
+})
+
+await test('a restored session whose book does not open in time shows the cover (failed), and nothing is sent', async () => {
+  const t = await setup({ hang: true, saved: savedRecord({ playing: false, cfi: 'c160', spine: 2 }) })
+  const pending = t.mod.preview()
+  await settle()
+  await t.timers.fire()
+  const p = await pending
+  assert.strictEqual(p.state, 'failed')
+  assert.strictEqual(t.native.calls.length, 0)
+})
+
+await test('with the switch off, the new calls answer off and send nothing', async () => {
+  const t = await setup({ coreRead: false })
+  assert.deepStrictEqual(await t.mod.skip('sentence', 1), { off: true })
+  await t.mod.armChapter(2)
+  assert.strictEqual(t.native.calls.length, 0)
 })
 
 console.log(`\n${passed} readAloud tests passed`)
