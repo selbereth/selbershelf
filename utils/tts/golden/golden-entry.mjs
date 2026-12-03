@@ -1,11 +1,16 @@
-// Browser side of the golden test (bundled by run-golden.mjs). Runs the real sentenceStream.js against the real epubjs
+// Browser side of the golden test (bundled by run-golden.mjs). Runs the real ttsSentences.js against the real epubjs
 // on the fixture EPUBs and writes everything it yields as JSON into <script id="golden-out">.
 import ePub from 'epubjs'
-import { sentenceStream, earlierSections } from '../sentenceStream.js'
+import { sentenceStream as sentenceStreamCore, earlierSections as earlierSectionsCore } from '../../core/modules/ttsSentences.js'
 import structureBase64 from './fixtures/structure.epub'
 import intlBase64 from './fixtures/intl.epub'
 
 const FIXTURES = { structure: structureBase64, intl: intlBase64 }
+
+// The app's epub.js CFI compare, passed in by the caller (ttsSentences.js does not import epub.js)
+const compareCfi = (a, b) => new ePub.CFI().compare(a, b)
+const sentenceStream = (book, opts = {}) => sentenceStreamCore(book, { ...opts, compareCfi })
+const earlierSections = (book, opts) => earlierSectionsCore(book, { ...opts, compareCfi })
 
 function toBuffer(base64) {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))

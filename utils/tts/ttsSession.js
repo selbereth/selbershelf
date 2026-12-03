@@ -2,10 +2,13 @@ import ePub from 'epubjs'
 import { AbsTts, AbsAudioPlayer } from '@/plugins/capacitor'
 // The namespace, not a named import: the hidden headless page's shim does not export onCore
 import * as Capacitor from '@/plugins/capacitor'
-import { sentenceStream, earlierSections } from './sentenceStream'
-import { ChunkSender } from './chunkSender'
+import { sentenceStream, earlierSections } from '../core/modules/ttsSentences'
+import { ChunkSender } from '../core/modules/ttsChunks'
 import { saveEbookProgress } from '../ebookProgress'
 import { addHistoryEvent, EVENT } from '../ebookHistory'
+
+/** epub.js CFI order, for the sentence stream (ttsSentences.js takes the comparer from its caller) */
+const compareCfi = (a, b) => new ePub.CFI().compare(a, b)
 
 const SAVE_PROGRESS_INTERVAL = 15000
 const PERSIST_INTERVAL = 2000
@@ -191,7 +194,7 @@ class TtsSession {
     const historyCfis = new Set()
     const sender = new ChunkSender({
       stream: sentenceStream(this.book, {
-        startSpine, startCfi, startAtSpine, historyCfis, signal,
+        startSpine, startCfi, startAtSpine, historyCfis, signal, compareCfi,
         continueAfterCfi: continueAfter?.cfi, firstId: continueAfter ? continueAfter.id + 1 : 0
       }),
       streamId: this.streamId,
@@ -235,7 +238,7 @@ class TtsSession {
     if (sender.continuing) return
     const { streamId, signal, historyCfis } = sender
     try {
-      for await (const block of earlierSections(this.book, { ...sender.position, historyCfis, signal })) {
+      for await (const block of earlierSections(this.book, { ...sender.position, historyCfis, signal, compareCfi })) {
         if (signal.cancelled || streamId !== this.streamId) return
         if (streamId !== this.streamId) return
         if (block.sentences.length) {
@@ -651,7 +654,7 @@ class TtsSession {
     const all = []
     let startIndex = -1
     try {
-      for await (const sentence of sentenceStream(book, { startSpine, startCfi, signal })) {
+      for await (const sentence of sentenceStream(book, { startSpine, startCfi, signal, compareCfi })) {
         all.push({ id: sentence.id, text: sentence.text, paragraph: sentence.paragraph })
         if (sentence.atStart) startIndex = all.length - 1
         if (startIndex >= 0 && all.length - 1 - startIndex >= PREVIEW_AFTER) break

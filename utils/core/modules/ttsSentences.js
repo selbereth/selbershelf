@@ -1,7 +1,7 @@
-import ePub from 'epubjs'
-
 /**
  * Walks an epub.js book and yields speakable sentences with a CFI for each.
+ * No epub.js import here: the caller passes the CFI comparer (`opts.compareCfi`, `(a, b) => number`, that is `new ePub.CFI().compare`),
+ * so this file also runs in the iOS core, which has no epub.js.
  */
 
 /** Elements that start and end a run of text: the text before and after one is never part of the same sentence */
@@ -201,10 +201,12 @@ async function* readSection(book, spineIndex, segmenter, options) {
  * @param {number} [opts.firstId] the id of the first sentence yielded (with `continueAfterCfi`: the id after the last one already sent)
  * @param {boolean} [opts.readFootnotes]
  * @param {Set<string>} [opts.historyCfis] filled with the CFIs of the history sentences that were yielded
+ * @param {(a: string, b: string) => number} opts.compareCfi epub.js CFI compare (`new ePub.CFI().compare`)
  * @param {{cancelled:boolean}} [opts.signal]
  * @returns {AsyncGenerator<{id:number,text:string,cfi:string,spine:number,paragraph:number,atStart?:boolean}>}
  */
 export async function* sentenceStream(book, opts = {}) {
+  const compareCfi = requireCompare(opts)
   const options = { readFootnotes: !!opts.readFootnotes }
   const segmenter = getSegmenter(book.packaging?.metadata?.language)
   let id = opts.firstId || 0
@@ -221,8 +223,8 @@ export async function* sentenceStream(book, opts = {}) {
       if (opts.signal?.cancelled) return
       if (!pastStartCfi) {
         // Hold sentences back (as history) until we reach the one containing the start CFI
-        if (spineIndex < startSpine || (opts.startCfi && !isAtOrAfter(sentence.cfi, opts.startCfi)) ||
-          (continueAfter && (sentence.cfi === continueAfter || !isAtOrAfter(sentence.cfi, continueAfter)))) {
+        if (spineIndex < startSpine || (opts.startCfi && !isAtOrAfter(compareCfi, sentence.cfi, opts.startCfi)) ||
+          (continueAfter && (sentence.cfi === continueAfter || !isAtOrAfter(compareCfi, sentence.cfi, continueAfter)))) {
           history.push(sentence)
           if (history.length > HISTORY_SENTENCES) history.shift()
           continue
@@ -268,10 +270,12 @@ export async function* sentenceStream(book, opts = {}) {
  * @param {number} opts.startSpine spine index of the start location
  * @param {string} [opts.startCfi] only sentences before it are produced from `startSpine` (none when absent)
  * @param {Set<string>} opts.historyCfis sentences already sent as history
+ * @param {(a: string, b: string) => number} opts.compareCfi epub.js CFI compare
  * @param {{cancelled:boolean}} [opts.signal]
  * @returns {AsyncGenerator<{spine:number,sentences:Array}>}
  */
 export async function* earlierSections(book, opts) {
+  const compareCfi = requireCompare(opts)
   const options = { readFootnotes: false }
   const segmenter = getSegmenter(book.packaging?.metadata?.language)
   let id = -1
@@ -280,7 +284,7 @@ export async function* earlierSections(book, opts) {
     const block = []
     for await (const sentence of readSection(book, spineIndex, segmenter, options)) {
       if (opts.historyCfis.has(sentence.cfi)) continue
-      if (spineIndex === opts.startSpine && (!opts.startCfi || isAtOrAfter(sentence.cfi, opts.startCfi))) continue
+      if (spineIndex === opts.startSpine && (!opts.startCfi || isAtOrAfter(compareCfi, sentence.cfi, opts.startCfi))) continue
       block.push(sentence)
     }
     // Ids ascend within the block and every block is lower than the one before it
@@ -291,9 +295,14 @@ export async function* earlierSections(book, opts) {
   }
 }
 
-function isAtOrAfter(cfi, startCfi) {
+function requireCompare(opts) {
+  if (typeof opts.compareCfi !== 'function') throw new Error('sentenceStream needs opts.compareCfi (epub.js CFI compare)')
+  return opts.compareCfi
+}
+
+function isAtOrAfter(compareCfi, cfi, startCfi) {
   try {
-    return new ePub.CFI().compare(cfi, startCfi) >= 0
+    return compareCfi(cfi, startCfi) >= 0
   } catch (error) {
     return true
   }

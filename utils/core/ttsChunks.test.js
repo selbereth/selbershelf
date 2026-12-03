@@ -1,11 +1,11 @@
 /**
- * Regression tests for utils/tts/chunkSender.js: how sentences are cut into chunks for the native speech queue.
+ * Regression tests for utils/core/modules/ttsChunks.js: how sentences are cut into chunks for the native speech queue.
  * Decisions (from the file's comments and constants): the first chunk holds a few sentences after the start so speech starts
  * quickly; later chunks hold up to 50 sentences or 8000 characters; a failure while producing text is not the end of the book.
- * Run: npm run test:js
+ * Run: npm run test:core
  */
 import assert from 'node:assert'
-import { ChunkSender } from './chunkSender.js'
+import { ChunkSender } from './modules/ttsChunks.js'
 
 let passed = 0
 const test = async (name, fn) => {
@@ -101,4 +101,4 @@ await test('cancel stops the sending: nothing is sent after it', async () => {
   assert.strictEqual(sender.done, false)
 })
 
-console.log(`chunkSender: ${passed} ok`)
+console.log(`ttsChunks: ${passed} ok`)

@@ -1,5 +1,5 @@
-// Golden characterization test for the read-aloud sentence extraction (utils/tts/sentenceStream.js).
-// It runs the real sentenceStream.js on the real epubjs in headless Chrome, over the fixture EPUBs in ./fixtures, and compares
+// Golden characterization test for the read-aloud sentence extraction (utils/core/modules/ttsSentences.js).
+// It runs the real ttsSentences.js on the real epubjs in headless Chrome, over the fixture EPUBs in ./fixtures, and compares
 // everything it yields (sentence text, cfi, spine, paragraph, ids, atStart, history) with ./golden.json.
 //
 // Run:            npm run test:golden
