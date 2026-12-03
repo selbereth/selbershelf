@@ -7,7 +7,20 @@ const transport = {
   ready: () => window.NativeCore.ready()
 }
 
-const core = createCore(transport)
+// The EPUB bundle is a separate script (ebook-bundle.js, next to this page): loaded only when a book is first read
+const loadEbook = () =>
+  new Promise((resolve, reject) => {
+    if (window.__ebookFactory) return resolve(window.__ebookFactory)
+    // The iOS core has no document: it cannot load the bundle, and EPUB reading is not offered there
+    if (typeof document === 'undefined') return reject(new Error('EPUB reading is not on this platform'))
+    const script = document.createElement('script')
+    script.src = 'ebook-bundle.js'
+    script.onload = () => (window.__ebookFactory ? resolve(window.__ebookFactory) : reject(new Error('EPUB bundle did not load')))
+    script.onerror = () => reject(new Error('EPUB bundle did not load'))
+    document.head.appendChild(script)
+  })
+
+const core = createCore(transport, { loadEbook })
 window.core = core
 window.__core = {
   reply: (id, ok, json) => core.bridge.handleReply(id, ok, json),

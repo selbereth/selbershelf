@@ -12,7 +12,7 @@
     "ionic:build": "npm run build",
     "ionic:serve": "npm run dev",
     "devlive": "ionic cap run -l --external --port=1337",
-    "build:core": "esbuild utils/core/entry.js --bundle --minify --target=chrome100 --outfile=android/app/src/main/assets/core/bundle.js && cp utils/core/index.html android/app/src/main/assets/core/index.html",
+    "build:core": "esbuild utils/core/entry.js --bundle --minify --target=chrome100 --outfile=android/app/src/main/assets/core/bundle.js && esbuild utils/core/ebookEntry.js --bundle --minify --target=chrome100 --outfile=android/app/src/main/assets/core/ebook-bundle.js && cp utils/core/index.html android/app/src/main/assets/core/index.html",
     "test:core": "node utils/core/run-tests.mjs",
     "test:js": "node utils/run-js-tests.mjs",
     "test:golden": "node utils/tts/golden/run-golden.mjs",

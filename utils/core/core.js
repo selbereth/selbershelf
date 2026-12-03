@@ -21,7 +21,11 @@ import { ttsProgressModule } from './modules/ttsProgress'
 import { castModule } from './modules/cast'
 import { oldDataModule } from './modules/oldData'
 
-export function createCore(transport, { log = console.log, now = () => Date.now() } = {}) {
+/**
+ * `loadEbook()` gives the EPUB factory (modules/ebookSentences.js). The Android page loads it as a separate bundle the first
+ * time it is needed (entry.js); the iOS core has none, so reading an EPUB there fails with a clear error.
+ */
+export function createCore(transport, { log = console.log, now = () => Date.now(), loadEbook = () => Promise.reject(new Error('EPUB reading is not on this platform')) } = {}) {
   const bridge = createBridge(transport)
 
   // The UI is a client of the core: it calls `core` methods through the AbsCore plugin and gets `ui` events (see modules)
@@ -76,6 +80,25 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   // The old iOS data (Realm file and download folders left by the store move): decided here, asked by the UI, listed and removed by
   // native (files.listDocuments, files.removeFromDocuments). On Android the listing is not served, so nothing is ever offered
   oldDataModule(bridge, { log, now })
+  // Read-aloud text from an EPUB read through the book connector (Phase S2). Nothing calls it in production yet
+  let ebookModule = null
+  const ebookFor = async () => {
+    if (!ebookModule) {
+      ebookModule = Promise.resolve().then(loadEbook).then((factory) => factory(bridge, { api }))
+    }
+    try {
+      return await ebookModule
+    } catch (e) {
+      ebookModule = null // a failed load is tried again next time
+      throw e
+    }
+  }
+  const ebook = {
+    async *sentences(args, opts) {
+      const { sentences } = await ebookFor()
+      yield* sentences(args, opts)
+    }
+  }
 
   // The UI says hello when it opens; the core answers and also sends an event, so both directions can be seen
   bridge.serve('core', 'hello', () => {
@@ -83,5 +106,5 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     return { ok: true }
   })
 
-  return { bridge, emitToUi, db, api, sync, progress, server, tick, saver, sleep, tts, ttsProgress, pebble, player }
+  return { bridge, emitToUi, db, api, sync, progress, server, tick, saver, sleep, tts, ttsProgress, pebble, player, ebook }
 }
