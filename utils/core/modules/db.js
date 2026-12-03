@@ -110,6 +110,7 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
 
   const nonEmpty = (v) => (v === undefined || v === null || v === '' ? null : v)
   const methods = {}
+  const signOutHooks = []
   const define = (name, fn, { write = false } = {}) => {
     methods[name] = fn
     bridge.serve('core', 'db.' + name, write ? (args) => serial(() => fn(args || {})) : (args) => fn(args || {}))
@@ -239,6 +240,8 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
     data.lastServerConnectionConfigId = null
     await saveDevice(data)
     await deviceSync({ currentServerId: null })
+    // Sign-out hooks (readAloud.js forgets the session of the account). Fired without waiting: they take the same lock
+    for (const hook of signOutHooks) hook()
     return {}
   }, { write: true })
 
@@ -469,5 +472,5 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
   const onDownloadedMediaProgress = (args) =>
     serial(() => methods.applyDownloadedMediaProgress(args || {})).catch((e) => log('db: downloaded media progress failed: ' + e.message))
 
-  return { methods, store, serial, start, addSyncEvent, addPlaybackEvent, now, onDownloadedMediaProgress, startup: () => serial(() => methods.startup({})) }
+  return { methods, store, serial, start, addSyncEvent, addPlaybackEvent, now, onDownloadedMediaProgress, onSignOut: (hook) => signOutHooks.push(hook), startup: () => serial(() => methods.startup({})) }
 }

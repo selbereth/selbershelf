@@ -220,6 +220,15 @@ await test('a restored session: skip is not sent and the sleep timer asks to pre
   assert.ok(!t.core.calls.some((c) => c.method === 'readAloud.skip' || c.method === 'readAloud.sleep'))
 })
 
+await test('a restored session the screen did not open carries its cover: the item stub has the cover path the core sent', async () => {
+  const t = setup({
+    'readAloud.state': { active: true, restored: true, playing: false, title: 'Book', serverLibraryItemId: 's1', coverPath: '/library/s1/cover.jpg', percent: 5, chapters: [], rate: 1 }
+  })
+  await t.session.restore()
+  assert.strictEqual(t.store.state.tts.libraryItem.id, 's1')
+  assert.strictEqual(t.store.state.tts.libraryItem.media.coverPath, '/library/s1/cover.jpg')
+})
+
 await test('restore shows the core state and, when restored, its preview', async () => {
   const t = setup({
     'readAloud.state': { active: true, restored: true, playing: false, title: 'Book', serverLibraryItemId: 's1', percent: 5, chapters: [], rate: 1 },

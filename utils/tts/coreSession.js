@@ -11,9 +11,8 @@
  *    foreground is held until it is quiet for QUIET_MS and only the newest one is shown (the page is turned once);
  *  - the core's history (readAloud.history, readAloud.historyMark) replaces the screen's localStorage copy.
  *
- * Not ported here (listed in the report of the read-s6-ui slice): the owner check of a restored session (checkRestoredOwner is a
- * no-op), the cover of a restored session that the screen did not open itself (the core's state carries the cover URL only),
- * the word highlight (native sends no word events to the core).
+ * The owner check of a restored session is the core's (readAloud.js restore and sign-out), so checkRestoredOwner is a no-op here.
+ * Not ported here: the word highlight (native sends no word events to the core).
  *
  *   createCoreSession({ callCore, onCore, log, timers, visibility })
  *     callCore(method, args): plugins/capacitor/AbsCore.js; onCore(handler): handler(event, data)
@@ -34,7 +33,7 @@ export const browserVisibility = () => ({
 })
 
 /** A library item as the store keeps it, when the screen has only the id (the core's state gives ids, title and author) */
-const itemStub = (id, title, author) => (id ? { id, media: { metadata: { title: title || '', authorName: author || '' } } } : null)
+const itemStub = (id, title, author, coverPath = null) => (id ? { id, media: { ...(coverPath ? { coverPath } : {}), metadata: { title: title || '', authorName: author || '' } } } : null)
 
 export function createCoreSession({ callCore, onCore, log = () => {}, timers = browserTimers, visibility = browserVisibility() } = {}) {
   const ask = (name, args = {}) => callCore('readAloud.' + name, args)
@@ -58,7 +57,8 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
 
   /** The store's session record from a core state (readAloudState) */
   function sessionOf(s) {
-    const liveItem = known.get(s.serverLibraryItemId) || known.get(s.localLibraryItemId) || itemStub(s.serverLibraryItemId || s.localLibraryItemId, s.title, s.author)
+    // The cover of a restored session the screen did not open itself: the core's state carries the item's cover path (readAloud.js coverPath)
+    const liveItem = known.get(s.serverLibraryItemId) || known.get(s.localLibraryItemId) || itemStub(s.serverLibraryItemId || s.localLibraryItemId, s.title, s.author, s.coverPath)
     return {
       libraryItemId: s.libraryItemId || s.serverLibraryItemId || s.localLibraryItemId || null,
       serverLibraryItemId: s.serverLibraryItemId || null,
@@ -85,6 +85,7 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
       title: li?.media?.metadata?.title || metadata.title || '',
       author: li?.media?.metadata?.authorName || metadata.creator || '',
       coverUri: coverUriOf(meta),
+      coverPath: li?.media?.coverPath || null,
       voiceId: null,
       lang: metadata.language || null,
       cfi: startCfi || null,

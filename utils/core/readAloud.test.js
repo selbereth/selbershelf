@@ -115,12 +115,14 @@ function fakeNative({ coreRead = true, failCalls = [] } = {}) {
   return native
 }
 
-function fakeDb(rows = {}) {
+function fakeDb(rows = {}, device = { lastServerConnectionConfigId: 'cfg-1', serverConnectionConfigs: [{ id: 'cfg-1' }] }) {
   const data = new Map()
   for (const [id, v] of Object.entries(rows)) data.set('localMediaProgress/' + id, v)
   const writes = { local: [], records: 0 }
   const clock = { t: 0 }
+  const signOutHooks = []
   const db = {
+    onSignOut: (hook) => signOutHooks.push(hook),
     serial: (fn) => fn(),
     store: {
       get: async (c, id) => data.get(c + '/' + id),
@@ -131,6 +133,7 @@ function fakeDb(rows = {}) {
       delete: async (c, id) => data.delete(c + '/' + id)
     },
     methods: {
+      getDeviceData: async () => device,
       updateLocalEbookProgress: async (a) => {
         writes.local.push(a)
         const row = data.get('localMediaProgress/' + a.localLibraryItemId) || { id: a.localLibraryItemId, libraryItemId: a.localLibraryItemId }
@@ -140,7 +143,7 @@ function fakeDb(rows = {}) {
       }
     }
   }
-  return { db, data, writes, clock }
+  return { db, data, writes, clock, signOutHooks, device }
 }
 
 function fakeProgress({ failServer = null } = {}) {
@@ -184,11 +187,11 @@ function fakeTimers() {
 }
 
 /** A core with the module on (or off) and the fakes. `saved` is a session record already in the store */
-async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null } = {}) {
+async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined } = {}) {
   const clock = { t: now }
   const native = fakeNative({ coreRead, failCalls })
   const ebook = fakeEbook({ known, failOpen, failAt, hang })
-  const dbx = fakeDb(rows)
+  const dbx = device === undefined ? fakeDb(rows) : fakeDb(rows, device)
   dbx.clock.t = clock.t
   if (rateSaved) dbx.data.set('readAloud/rate', { rate: rateSaved })
   if (saved) dbx.data.set('readAloud/' + KEY, JSON.parse(JSON.stringify(saved)))
@@ -897,3 +900,68 @@ await test('playPause toggles a running session: pause when playing, play when p
 })
 
 console.log(`\n${passed} readAloud tests passed`)
+
+// ---- the last read session: the account it belongs to, sign-out, and the cover ----
+
+await test('a restored session of another account is forgotten at start: nothing is previewed and the record is gone', async () => {
+  const t = await setup({ saved: savedRecord({ serverConnectionConfigId: 'cfg-2' }) })
+  assert.strictEqual(t.mod.state().active, false)
+  assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), false)
+  assert.strictEqual(t.ebook.opens.length, 0, 'the book is not opened')
+  assert.strictEqual(t.emits.find((e) => e.event === 'readAloudPreview'), undefined, 'nothing is previewed')
+})
+
+await test('nobody signed in: a restored session of a server account is forgotten; a record with no account is kept', async () => {
+  const t = await setup({ saved: savedRecord(), device: { lastServerConnectionConfigId: null, serverConnectionConfigs: [] } })
+  assert.strictEqual(t.mod.state().active, false)
+  assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), false)
+  const local = await setup({ saved: savedRecord({ serverConnectionConfigId: undefined, serverLibraryItemId: null }), device: { lastServerConnectionConfigId: null, serverConnectionConfigs: [] } })
+  assert.strictEqual(local.mod.state().active, true, 'a downloaded book with no account on the record stays')
+})
+
+await test('the signed-in account matches: the restored session is kept and previewed', async () => {
+  const t = await setup({ saved: savedRecord() })
+  assert.strictEqual(t.mod.state().active, true)
+  assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), true)
+})
+
+await test('sign-out forgets a restored session of the account and its record (via the db sign-out hook)', async () => {
+  const t = await setup({ saved: savedRecord() })
+  assert.strictEqual(t.dbx.signOutHooks.length, 1, 'the core registers its sign-out rule')
+  t.dbx.signOutHooks[0]()
+  await settle()
+  await t.mod.ready()
+  assert.strictEqual(t.mod.state().active, false)
+  assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), false)
+  assert.strictEqual(t.native.calls.length, 0, 'a restored session has nothing running natively: nothing is stopped')
+})
+
+await test('sign-out stops a running session of the account natively, closes its book and sends nothing else', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...BOOK, cfi: 'c0' })
+  await t.native.step(1, t.clock.t)
+  await t.mod.signOut()
+  assert.strictEqual(t.mod.state().active, false)
+  assert.strictEqual(t.native.callsOf('stop').length, 1)
+  assert.strictEqual(t.ebook.handles[0].closed, true)
+  assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), false)
+})
+
+await test('sign-out leaves a session with no account (a downloaded book started with no server) alone', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.mod.signOut()
+  assert.strictEqual(t.mod.state().active, true)
+})
+
+await test('the cover path of a session is kept in the record and carried in the state (the screen builds the cover from it)', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...BOOK, cfi: 'c0', coverPath: '/library/srv-1/cover.jpg' })
+  assert.strictEqual(t.mod.state().coverPath, '/library/srv-1/cover.jpg')
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).coverPath, '/library/srv-1/cover.jpg')
+  await t.mod.pause()
+  const again = await setup({ saved: t.dbx.data.get('readAloud/' + KEY) })
+  assert.strictEqual(again.mod.state().restored, true)
+  assert.strictEqual(again.mod.state().coverPath, '/library/srv-1/cover.jpg', 'a restored session has its cover path')
+})
+

@@ -146,6 +146,8 @@ function bookIds(req = {}) {
     title: req.title || '',
     author: req.author || '',
     coverUri: req.coverUri || '',
+    // The item's cover path on the server (media.coverPath): the screen builds the cover of a restored session from it
+    coverPath: req.coverPath || null,
     voiceId: req.voiceId || null,
     lang: req.lang || null
   }
@@ -223,6 +225,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       title: s.title,
       author: s.author,
       coverUri: s.coverUri,
+      coverPath: s.coverPath || null,
       voiceId: s.voiceId,
       lang: s.lang,
       cfi: s.cfi,
@@ -967,6 +970,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       title: S.title,
       author: S.author,
       coverUri: S.coverUri,
+      coverPath: S.coverPath || null,
       cfi: S.cfi,
       spine: S.spine,
       sentenceId: S.sentenceId,
@@ -1160,6 +1164,31 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     await forget()
   }
 
+  // ---- the account the session belongs to ----
+  /** The signed-in server connection (the device's last one; null when nobody is signed in) */
+  async function signedInConfigId() {
+    if (!db.methods || !db.methods.getDeviceData) return null
+    const data = await db.methods.getDeviceData({})
+    return (data && data.lastServerConnectionConfigId) || null
+  }
+
+  /**
+   * Sign-out (db.js logout): the session of a server account is forgotten, a running one is stopped first (native), and nothing
+   * is saved to the server. A session without an account (none was known when it started) is left alone.
+   */
+  async function signOutRule() {
+    if (!S || !S.serverConnectionConfigId) return stateOf()
+    if (S.started) {
+      try {
+        await native('stop', {})
+      } catch (e) {
+        log('readAloud: stop at sign-out failed: ' + (e && e.message))
+      }
+    }
+    await forget()
+    return stateOf()
+  }
+
   // ---- startup: the switch and the saved session ----
   /** The saved session comes back paused. Nothing is opened or sent until resume() or begin() (or preview() to show it) */
   async function restore() {
@@ -1167,11 +1196,17 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (savedRate && savedRate.rate > 0) rate = savedRate.rate
     const rec = await db.serial(() => db.store.get(COLLECTIONS.readAloud, KEY))
     if (!rec || !rec.cfi || (!rec.localLibraryItemId && !rec.serverLibraryItemId)) return stateOf()
+    // The session belongs to the account it was read with (ttsSession.js restoreFrom and checkRestoredOwner): another account, or
+    // nobody signed in, forgets it. A record without an account (none was known when it was saved) is kept
+    if (rec.serverConnectionConfigId && rec.serverConnectionConfigId !== (await signedInConfigId())) {
+      await forgetRecord()
+      return stateOf()
+    }
     streamSeq = Math.max(streamSeq, rec.streamSeq || 0)
     // The speed the app saved wins; a session restored without one (the watch started it) keeps its own
     if (!(savedRate && savedRate.rate > 0) && rec.rate > 0) rate = rec.rate
     S = newSession(
-      { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', voiceId: rec.voiceId || null, lang: rec.lang || null },
+      { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', coverPath: rec.coverPath || null, voiceId: rec.voiceId || null, lang: rec.lang || null },
       { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0 }
     )
     return stateOf()
@@ -1195,6 +1230,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'mediaKey', (d) => run(() => onMediaKey(d || {})).catch(() => {}))
     bridge.on('readAloud', 'focusGained', () => run(() => onFocusGained()).catch(() => {}))
     bridge.on('readAloud', 'rate', (d) => run(() => onNativeRate(d || {})).catch(() => {}))
+    if (db.onSignOut) db.onSignOut(() => run(signOutRule).catch(() => {}))
     return run(restore)
       .catch((e) => log('readAloud: restore failed: ' + (e && e.message)))
       .then(() => run(previewAtStart))
@@ -1216,6 +1252,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     /** Plays when paused, pauses when playing (the watch's play/pause key). A restored session opens its book */
     playPause: () => run(() => (S && S.playing ? pause() : playOrResume())),
     stop: () => run(stop),
+    /** Sign-out: forgets the session of a server account (also hooked to db.onSignOut by start()) */
+    signOut: () => run(signOutRule),
     setRate: (r) => run(() => setRate(r)),
     /** The paused session's sentences around the cursor, and its chapters (opens the book, sends nothing) */
     preview: () => run(preview),
