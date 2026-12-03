@@ -129,6 +129,7 @@ object CoreHost {
     register("store", StoreConnector())
     register("secure", SecureConnector(context))
     register("files", FilesConnector(context))
+    register("book", BookConnector(context))
     register("device", DeviceConnector())
     register("sensor", SensorConnector)
     register("feedback", FeedbackConnector(context))
