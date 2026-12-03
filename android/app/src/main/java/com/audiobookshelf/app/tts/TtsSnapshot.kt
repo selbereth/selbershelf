@@ -3,8 +3,8 @@ package com.audiobookshelf.app.tts
 import android.content.Context
 
 /**
- * What the read-aloud session looks like, saved by the web part while it reads. Native code (the Pebble watch)
- * cannot see the web part's storage, and needs to know which EPUB was read last and how far it got.
+ * The read-aloud snapshot the old Android path saved (the web part and TtsController, before the core owned read-aloud). Nothing
+ * writes it now: it is read once, by the core's import (TtsConnector getSnapshot, utils/core/modules/readAloudImport.js).
  */
 data class TtsSnapshot(
   val libraryItemId: String,
@@ -25,21 +25,6 @@ data class TtsSnapshot(
   companion object {
     private const val PREFS = "tts_snapshot"
 
-    fun save(context: Context, snapshot: TtsSnapshot) {
-      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        .putString("id", snapshot.libraryItemId)
-        .putString("title", snapshot.title)
-        .putString("chapter", snapshot.chapter)
-        .putInt("chapterNumber", snapshot.chapterNumber)
-        .putInt("chapterCount", snapshot.chapterCount)
-        .putFloat("progress", snapshot.progress.toFloat())
-        .putLong("updatedAt", snapshot.updatedAt)
-        .putString("session", snapshot.session)
-        .putFloat("chapterStart", snapshot.chapterStart.toFloat())
-        .putFloat("chapterEnd", snapshot.chapterEnd.toFloat())
-        .apply()
-    }
-
     fun load(context: Context): TtsSnapshot? {
       val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       val id = prefs.getString("id", null) ?: return null
@@ -55,10 +40,6 @@ data class TtsSnapshot(
         prefs.getFloat("chapterStart", 0f).toDouble(),
         prefs.getFloat("chapterEnd", 0f).toDouble()
       )
-    }
-
-    fun clear(context: Context) {
-      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
   }
 }

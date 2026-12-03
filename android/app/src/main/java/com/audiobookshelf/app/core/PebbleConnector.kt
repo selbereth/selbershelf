@@ -21,7 +21,7 @@ class PebbleConnector(private val context: Context) : Connector {
 
   override fun call(method: String, args: JSONObject, reply: (Boolean, String) -> Unit) {
     if (method == "savedRate") return reply(true, savedRate().toString())
-    if (method !in facts && !method.startsWith("tts.")) return reply(false, "unknown pebble.$method")
+    if (method !in facts) return reply(false, "unknown pebble.$method")
     scope.launch {
       try {
         reply(true, encode(primitives.call(method, args)))

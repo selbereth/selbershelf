@@ -90,12 +90,6 @@
     "reason": "Read aloud saves through the shared helper while the reader is closed; move to the core"
   },
   {
-    "file": "utils/tts/headless/entry.js",
-    "pattern": "local-progress",
-    "count": 1,
-    "reason": "Headless read aloud forwards the local progress write to native; move to the core"
-  },
-  {
     "file": "android/app/src/main/java/com/audiobookshelf/app/pebble/AudioPrimitives.kt",
     "pattern": "local-progress",
     "count": 1,
@@ -112,12 +106,6 @@
     "pattern": "local-progress",
     "count": 1,
     "reason": "Storage method for local progress; kept as a connector write, the decision moves to the core"
-  },
-  {
-    "file": "android/app/src/main/java/com/audiobookshelf/app/tts/TtsHeadless.kt",
-    "pattern": "local-progress",
-    "count": 4,
-    "reason": "Headless read aloud keeps its own copy of the ebook progress write; move to the core"
   },
   {
     "file": "ios/App/App/plugins/AbsDatabase.swift",

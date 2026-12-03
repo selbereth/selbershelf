@@ -13,8 +13,8 @@ class CoreSwitchTest {
     val v = CoreSwitch.resolve(emptyMap<String, Any>())
     on.forEach { assertTrue("$it is on by default", v.getValue(it)) }
     assertFalse("coreCast stays off by default", v.getValue("coreCast"))
-    assertFalse("coreRead stays off by default", v.getValue("coreRead"))
-    assertEquals(9, v.size)
+    assertEquals(8, v.size)
+    assertFalse("coreRead is not a switch any more (read-aloud is the core's on Android)", v.containsKey("coreRead"))
   }
 
   @Test fun valuesFromTheDefaultOffEraAreDropped() {
@@ -39,5 +39,13 @@ class CoreSwitchTest {
   @Test fun aNonBooleanValueFallsBackToTheDefault() {
     val v = CoreSwitch.resolve(mapOf(CoreSwitch.DEFAULTS_VERSION_KEY to 1, "coreSleep" to "yes"))
     assertTrue(v.getValue("coreSleep"))
+  }
+
+  @Test fun aStoredReadAloudOverrideIsIgnored() {
+    // A coreRead written by an older build or the debug receiver has no effect: read-aloud on Android is the core's
+    val stored = mapOf(CoreSwitch.DEFAULTS_VERSION_KEY to CoreSwitch.DEFAULTS_VERSION, "coreRead" to false)
+    assertFalse(CoreSwitch.resolve(stored).containsKey("coreRead"))
+    assertTrue(CoreSwitch.staleKeys(stored).isEmpty())
+    assertTrue(CoreSwitch.READ_ALOUD_IN_CORE)
   }
 }

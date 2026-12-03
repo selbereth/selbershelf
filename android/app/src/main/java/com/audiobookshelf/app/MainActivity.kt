@@ -27,7 +27,6 @@ import com.audiobookshelf.app.plugins.AbsDownloader
 import com.audiobookshelf.app.plugins.AbsFileSystem
 import com.audiobookshelf.app.plugins.AbsLogger
 import com.audiobookshelf.app.plugins.AbsDebugLog
-import com.audiobookshelf.app.plugins.AbsTts
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebChromeClient
 import com.audiobookshelf.app.debug.DebugLog
@@ -58,7 +57,6 @@ class MainActivity : BridgeActivity() {
     registerPlugin(AbsFileSystem::class.java)
     registerPlugin(AbsDatabase::class.java)
     registerPlugin(AbsLogger::class.java)
-    registerPlugin(AbsTts::class.java)
     registerPlugin(AbsCore::class.java)
     registerPlugin(AbsDebugLog::class.java)
 

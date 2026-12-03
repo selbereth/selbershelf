@@ -21,7 +21,7 @@ interface SpeechCallbacks {
 
 /**
  * Says text, one utterance after another. Nothing above it is in here: which sentence, what order and what to do after an event
- * are the callers' (TtsController for the sentence store of the Kotlin path, ReadAloudQueue for the core's queue).
+ * are the callers' (ReadAloudQueue, the core's read-aloud queue).
  */
 interface SpeechEngine {
   var callbacks: SpeechCallbacks?

@@ -21,10 +21,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.SystemClock
 import androidx.core.content.FileProvider
 import com.audiobookshelf.app.BuildConfig
-import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.core.ReadAloudEvents
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.player.resolveUriAsBitmap
@@ -43,11 +41,8 @@ import com.audiobookshelf.app.MainActivity
 import com.audiobookshelf.app.R
 
 /**
- * Foreground service hosting the TTS media session, notification, audio focus and wake lock.
- * It runs one of two speech paths, fixed for the process by CoreSwitch.coreRead:
- *  - off: [controller] (TtsController), the Kotlin sentence store fed by the web part, as before;
- *  - on: [readAloud] (ReadAloudQueue), a thin queue the core drives; this service only speaks, reports facts up and forwards keys.
- * The path that is not running is null, so the two never both speak or write.
+ * Foreground service hosting the read-aloud media session, notification, audio focus and wake lock. The speech is [readAloud]
+ * (ReadAloudQueue), a thin queue the core drives: this service only speaks, reports facts up (ReadAloudEvents) and forwards keys.
  */
 class TtsService : Service() {
   companion object {
@@ -74,7 +69,7 @@ class TtsService : Service() {
     fun requestStop(reason: String = "stopped") {
       val service = instance ?: return
       instance = null
-      if (CoreSwitch.coreRead) ReadAloudEvents.state(false, reason) else eventListener?.onState(false, reason)
+      ReadAloudEvents.state(false, reason)
       service.stopSelf()
     }
 
@@ -83,19 +78,6 @@ class TtsService : Service() {
       val service = instance ?: return
       instance = null
       service.stopSelf()
-    }
-
-    /** Set by the plugin so events reach JS; reapplied when the service is created */
-    @Volatile var eventListener: TtsController.Listener? = null
-
-    /**
-     * The speed changed on native's side (AbsTts.setRate, the Pebble hub's setRate) with coreRead on. The queue takes it for the
-     * following sentences, and the core is told (readAloud.rate): the core keeps the rate, native keeps none. Works without a
-     * running service too, so the core still gets the change.
-     */
-    fun nativeRateChanged(rate: Float) {
-      instance?.readAloud?.setRate(rate)
-      ReadAloudEvents.rate(rate)
     }
 
     /**
@@ -108,11 +90,7 @@ class TtsService : Service() {
     }
   }
 
-  /** The Kotlin path's sentence store and engine (coreRead off); null while coreRead is on */
-  var controller: TtsController? = null
-    private set
-
-  /** The core-owned path's speech queue (coreRead on); null while coreRead is off */
+  /** The speech queue the core drives; null until the service is created */
   var readAloud: ReadAloudQueue? = null
     private set
   private var readAloudSpeech: AndroidSpeech? = null
@@ -139,84 +117,36 @@ class TtsService : Service() {
     }
   }
 
-  /** Paused by a temporary focus loss (a call, a navigation prompt): resume when it is given back (Kotlin path only) */
-  private var resumeOnFocusGain = false
-
-  /** The core-owned read-aloud was playing when a temporary focus loss paused it: the focus coming back is reported (once) */
+  /** The read-aloud was playing when a temporary focus loss paused it: the focus coming back is reported to the core (once) */
   private var readAloudPausedByFocus = false
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
     when (change) {
       AudioManager.AUDIOFOCUS_LOSS -> {
-        resumeOnFocusGain = false
         val waitingForFocus = readAloudPausedByFocus
         readAloudPausedByFocus = false
-        if (CoreSwitch.coreRead) {
-          // Permanent: the core is told why (focusLost), and no focusGained follows. A queue already paused by a transient loss
-          // is told too, so the core does not keep the transient reason
-          if (readAloud?.playing == true || waitingForFocus) readAloud?.pause("focusLost")
-        } else if (isSpeaking()) {
-          pauseSpeech("focus")
-        }
+        // Permanent: the core is told why (focusLost), and no focusGained follows. A queue already paused by a transient loss
+        // is told too, so the core does not keep the transient reason
+        if (readAloud?.playing == true || waitingForFocus) readAloud?.pause("focusLost")
       }
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
         if (isSpeaking()) {
-          resumeOnFocusGain = true
           readAloudPausedByFocus = readAloud?.playing == true
           pauseSpeech("focus")
         }
       }
       AudioManager.AUDIOFOCUS_GAIN -> {
-        // Kotlin path: resumes what the transient loss paused (as before). Core-owned path: no resume here; the focus coming back
-        // is reported to the core as readAloud.focusGained, and the core decides whether to play again.
-        if (resumeOnFocusGain) {
-          resumeOnFocusGain = false
-          controller?.play()
-        }
+        // The focus coming back is reported to the core as readAloud.focusGained, and the core decides whether to play again.
+        // Gained without a pause of ours: nothing to tell the core. The request stays until the core pauses or stops
         if (readAloudPausedByFocus) {
           readAloudPausedByFocus = false
           ReadAloudEvents.focusGained()
         }
-        // Gained without a pause of ours: nothing to tell the core. The request stays until the core pauses or stops
       }
     }
   }
 
-  private val forwardingListener = object : TtsController.Listener {
-    override fun onSentence(s: TtsSentence) {
-      // The notification does not show the sentence: rebuilding it for every one would be wasted work
-      eventListener?.onSentence(s)
-    }
-    override fun onState(playing: Boolean, reason: String?) {
-      mainHandler.post {
-        // Paused because something else took the audio focus for a moment (a notification, a call): keep the focus request,
-        // or Android never tells us the focus is back and the speech stays paused. Any other pause ends that wait.
-        val waitingForFocus = !playing && reason == "focus" && resumeOnFocusGain
-        if (!playing && !waitingForFocus) resumeOnFocusGain = false
-        if (playing) acquireResources() else releaseResources(keepFocus = waitingForFocus)
-        updateSession()
-      }
-      eventListener?.onState(playing, reason)
-    }
-    override fun onNeedMore(streamId: Int, lastSeq: Int) { eventListener?.onNeedMore(streamId, lastSeq) }
-    override fun onSleepTimer(remainingMs: Long, running: Boolean, atChapterEnd: Boolean) {
-      eventListener?.onSleepTimer(remainingMs, running, atChapterEnd)
-    }
-    override fun onWord(id: Int, start: Int, end: Int) { eventListener?.onWord(id, start, end) }
-    override fun onSkipChapter(direction: Int) { eventListener?.onSkipChapter(direction) }
-    override fun onEnded() {
-      mainHandler.post {
-        releaseResources()
-        updateSession()
-      }
-      // Nothing is listening when the app was closed: do not leave a finished read aloud notification behind
-      if (eventListener == null) mainHandler.post { requestStop() }
-      eventListener?.onEnded()
-    }
-    override fun onError(code: String, message: String) { eventListener?.onError(code, message) }
-  }
-
-  /** The core-owned path's facts: resources and notification follow them here, and they go up to the core */
+  /** The queue's facts: resources and notification follow them here, and they go up to the core */
   private val readAloudForwarder = object : ReadAloudQueue.Listener {
     override fun onSentenceStart(id: Int, queued: Int) = ReadAloudEvents.sentenceStart(id, queued)
     override fun onSentenceDone(id: Int, queued: Int) = ReadAloudEvents.sentenceDone(id, queued)
@@ -243,16 +173,8 @@ class TtsService : Service() {
   override fun onCreate() {
     super.onCreate()
     instance = this
-    CoreSwitch.load(applicationContext)
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    if (CoreSwitch.coreRead) {
-      createReadAloud()
-    } else {
-      controller = TtsController(this).also {
-        it.listener = forwardingListener
-        it.init()
-      }
-    }
+    createReadAloud()
     createChannel()
     session = MediaSessionCompat(this, "AbsTts").apply {
       setCallback(object : MediaSessionCompat.Callback() {
@@ -276,7 +198,7 @@ class TtsService : Service() {
     }
   }
 
-  /** coreRead on: the thin queue and its engine. The engine starts now and the queue waits for it */
+  /** The thin queue and its engine. The engine starts now and the queue waits for it */
   private fun createReadAloud() {
     val speech = AndroidSpeech(this)
     val queue = ReadAloudQueue(
@@ -317,16 +239,13 @@ class TtsService : Service() {
     return START_NOT_STICKY
   }
 
-  /** True while either path is speaking */
-  fun isSpeaking(): Boolean = controller?.playing == true || readAloud?.playing == true
+  fun isSpeaking(): Boolean = readAloud?.playing == true
 
-  /** Pauses whichever path is running (the reason goes to the Kotlin path's listener or to the core) */
   fun pauseSpeech(reason: String? = null) {
-    controller?.pause(reason)
     readAloud?.pause(reason)
   }
 
-  // --- coreRead: the calls of the readAloud connector (ReadAloudConnector.kt) ---
+  // --- The calls of the readAloud connector (ReadAloudConnector.kt) ---
 
   /** The core said restart: drops what the queue had, speaks from the sentence and plays (with audio focus) */
   fun readAloudRestart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean, words: Boolean) {
@@ -376,83 +295,24 @@ class TtsService : Service() {
     stopForCore()
   }
 
-  // --- Sleep timer: lives in the service so it still fires with the screen off (Kotlin path only: the core owns its own) ---
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val sleepHandler = mainHandler
-  private var sleepEndsAt = 0L // SystemClock.elapsedRealtime, 0 = no timer
-  private val sleepRunnable = Runnable {
-    sleepEndsAt = 0
-    pauseSpeech("sleep")
-    eventListener?.onSleepTimer(0, false, false)
-  }
-
-  fun setSleepTimer(ms: Long) {
-    cancelSleepTimer(notify = false)
-    sleepEndsAt = SystemClock.elapsedRealtime() + ms
-    sleepHandler.postDelayed(sleepRunnable, ms)
-    eventListener?.onSleepTimer(ms, true, false)
-  }
-
-  /** Pause when reading reaches the section with index [untilSpine] (where the next chapter starts); the next section when not given */
-  fun setSleepAtChapterEnd(untilSpine: Int?) {
-    cancelSleepTimer(notify = false)
-    val c = controller ?: return
-    c.sleepUntilSpine = untilSpine ?: c.currentSentence?.spine?.plus(1)
-    eventListener?.onSleepTimer(0, c.sleepUntilSpine != null, true)
-  }
-
-  fun adjustSleepTimer(deltaMs: Long) {
-    if (sleepEndsAt == 0L) return
-    val remaining = (sleepEndsAt - SystemClock.elapsedRealtime() + deltaMs).coerceAtLeast(1000)
-    setSleepTimer(remaining)
-  }
-
-  fun cancelSleepTimer(notify: Boolean = true) {
-    sleepHandler.removeCallbacks(sleepRunnable)
-    sleepEndsAt = 0
-    controller?.sleepUntilSpine = null
-    if (notify) eventListener?.onSleepTimer(0, false, false)
-  }
 
   /**
-   * Media button routed here from the audiobook session callback while TTS owns playback. coreRead on: the key is only reported
-   * (ReadAloudEvents.mediaKey) and the core decides what it does; the Kotlin path acts on it as before.
+   * Media button routed here from the audiobook session callback, the notification and the session's transport buttons. The key is
+   * only reported (ReadAloudEvents.mediaKey): the core decides what it does (utils/core/modules/readAloud.js onMediaKey)
    */
   fun handleMediaKey(keyCode: Int) {
-    if (CoreSwitch.coreRead) {
-      ReadAloudEvents.mediaKey(keyCode)
-      return
-    }
-    val c = controller ?: return
-    when (keyCode) {
-      android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> startPlayback()
-      android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> c.pause()
-      android.view.KeyEvent.KEYCODE_HEADSETHOOK, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (c.playing) c.pause() else startPlayback()
-      android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> c.skip("sentence", 1)
-      android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> c.skip("sentence", -1)
-      android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> c.skip("sentence", 1)
-      android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> c.skip("sentence", -1)
-      android.view.KeyEvent.KEYCODE_MEDIA_STOP -> requestStop()
-    }
+    ReadAloudEvents.mediaKey(keyCode)
   }
 
-  /** Request audio focus then play (Kotlin path). coreRead on: the core is asked, through the key */
+  /** The play key of the audiobook's session callback: the core is asked, through the key */
   fun startPlayback() {
-    if (CoreSwitch.coreRead) {
-      ReadAloudEvents.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
-      return
-    }
-    val c = controller ?: return
-    if (!requestFocus()) {
-      eventListener?.onError("audio_focus", "Could not get audio focus")
-      return
-    }
-    c.play()
+    ReadAloudEvents.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
   }
 
   private fun requestFocus(): Boolean {
-    // A request kept for a transient loss is replaced here: it must not stay registered next to the new one (coreRead only)
-    if (CoreSwitch.coreRead) focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+    // A request kept for a transient loss is replaced here: it must not stay registered next to the new one
+    focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
     val attrs = AudioAttributes.Builder()
       .setUsage(AudioAttributes.USAGE_MEDIA)
       .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -594,16 +454,12 @@ class TtsService : Service() {
   }
 
   override fun onDestroy() {
-    // requestStop() already told the JS side. Only the system destroying the service gets here with instance still set. With coreRead
-    // the session is kept by the core ("destroyed", like the swipe): "stopped" means another player took over and forgets it
-    if (instance === this) {
-      if (CoreSwitch.coreRead) ReadAloudEvents.state(false, "destroyed") else eventListener?.onState(false, "stopped")
-    }
-    sleepHandler.removeCallbacks(sleepRunnable)
+    // requestStop() already told the core. Only the system destroying the service gets here with instance still set: the core keeps
+    // the session ("destroyed", like the swipe)
+    if (instance === this) ReadAloudEvents.state(false, "destroyed")
     scope.cancel()
     releaseResources()
     silentAudio.stop()
-    controller?.release()
     readAloud?.stop()
     readAloudSpeech?.shutdown()
     session.isActive = false

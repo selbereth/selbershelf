@@ -84,21 +84,10 @@ object PebbleHost {
    * Calls `pebbleHub[function](...args)` in the page and waits for what it returns (JSON, or null). Null as well when the page
    * fails or does not answer within [timeoutMs].
    */
-  suspend fun call(context: Context, function: String, args: JSONArray = JSONArray(), timeoutMs: Long = 120_000): String? {
-    // Phase 7: with the corePebble switch on, the core runs the same logic and this page stays silent (no double messages)
-    com.audiobookshelf.app.core.CoreSwitch.load(context)
-    val switch = com.audiobookshelf.app.core.CoreSwitch
-    if (switch.pebbleRunsInCore(switch.corePebble, switch.coreRead)) return CorePebble.call(context, function, args, timeoutMs)
-    start(context)
-    loaded.await()
-    val id = nextId.getAndIncrement()
-    val answer = CompletableDeferred<String?>()
-    waiting[id] = answer
-    main.post {
-      webView?.evaluateJavascript("pebbleHub.run($id, ${JSONObject.quote(function)}, ${JSONObject.quote(args.toString())})", null)
-    }
-    return withTimeoutOrNull(timeoutMs) { answer.await() }.also { waiting.remove(id) }
-  }
+  suspend fun call(context: Context, function: String, args: JSONArray = JSONArray(), timeoutMs: Long = 120_000): String? =
+    // Always the core on Android: the read-aloud is the core's, and the hidden page has no read-aloud any more (its tts primitives are
+    // gone). The corePebble switch no longer chooses (see CoreSwitch.READ_ALOUD_IN_CORE). The page's own code below is not reached
+    CorePebble.call(context, function, args, timeoutMs)
 
   private class Bridge {
     /** The page calls a primitive: the answer goes back through `window.__hubReply` */

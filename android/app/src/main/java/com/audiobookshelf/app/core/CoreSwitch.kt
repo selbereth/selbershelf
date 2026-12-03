@@ -24,9 +24,15 @@ object CoreSwitch {
   const val PLAYER_KEY = "corePlayer"
   const val TTS_KEY = "coreTts"
   const val CAST_KEY = "coreCast"
-  const val READ_KEY = "coreRead"
   const val DEFAULTS_VERSION_KEY = "defaultsVersion"
   const val DEFAULTS_VERSION = 1
+
+  /**
+   * Read-aloud (EPUB) on Android is the core's, always: there is no switch, and a stored `coreRead` value is ignored (it is not a key of
+   * [DEFAULTS]). The screen's own speech is for iOS and the browser only (utils/tts/readAloudSession.js). Reported to the JS side as the
+   * `coreRead` flag, which is how utils/core/modules/readAloud.js knows the core owns the read-aloud.
+   */
+  const val READ_ALOUD_IN_CORE = true
 
   /**
    * The value of each switch when nothing was chosen. coreCast stays off: its player switch is answered asynchronously, but
@@ -35,7 +41,7 @@ object CoreSwitch {
    */
   val DEFAULTS: Map<String, Boolean> = linkedMapOf(
     KEY to true, SLEEP_KEY to true, UI_KEY to true, PEBBLE_KEY to true, DOWNLOAD_KEY to true, PLAYER_KEY to true, TTS_KEY to true,
-    CAST_KEY to false, READ_KEY to false
+    CAST_KEY to false
   )
 
   /** The switch keys a stored preference file must lose before the defaults apply (values from an older defaults version) */
@@ -85,11 +91,6 @@ object CoreSwitch {
   var coreTts = false
     private set
 
-  /** The read-aloud (EPUB) speech runs in the core: the core owns the queue, native only speaks (readAloud.kt). Off: TtsController, as before */
-  @Volatile
-  var coreRead = false
-    private set
-
   /** Phase 10 (slice C1): the core decides the Cast player switch and the Cast device volume (utils/core/modules/cast.js). Off: Kotlin */
   @Volatile
   var coreCast = false
@@ -119,21 +120,12 @@ object CoreSwitch {
     corePlayer = v.getValue(PLAYER_KEY)
     coreTts = v.getValue(TTS_KEY)
     coreCast = v.getValue(CAST_KEY)
-    coreRead = v.getValue(READ_KEY)
     android.util.Log.i("CoreSwitch", "switches (defaults v$DEFAULTS_VERSION, dropped ${stale.sorted()}): $v")
   }
-
-  /**
-   * The Pebble watch's logic runs in the core (CorePebble, through the readAloud-aware pebble module) when corePebble is on, and
-   * also when coreRead is on: the watch's read-aloud is then the core's session, so nothing is answered by the hidden page (PebbleHost).
-   */
-  fun pebbleRunsInCore(corePebble: Boolean, coreRead: Boolean): Boolean = corePebble || coreRead
 
   fun writeTts(context: Context, on: Boolean) = put(context, TTS_KEY, on)
 
   fun writeCast(context: Context, on: Boolean) = put(context, CAST_KEY, on)
-
-  fun writeRead(context: Context, on: Boolean) = put(context, READ_KEY, on)
 
   fun writeUi(context: Context, on: Boolean) = put(context, UI_KEY, on)
 

@@ -12,7 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The `readAloud` connector (coreRead on; the contract is the header of utils/core/modules/readAloud.js). Native only speaks: the
+ * The `readAloud` connector (the contract is the header of utils/core/modules/readAloud.js) Native only speaks: the
  * calls go to the speech queue of the TtsService, and the queue's facts go up as events. No decision is made here.
  */
 class ReadAloudConnector(private val context: Context) : Connector {
@@ -20,10 +20,6 @@ class ReadAloudConnector(private val context: Context) : Connector {
   private val tag = "ReadAloudConnector"
 
   override fun call(method: String, args: JSONObject, reply: (Boolean, String) -> Unit) {
-    if (!CoreSwitch.coreRead) {
-      reply(false, "readAloud is off (coreRead)")
-      return
-    }
     when (method) {
       "restart" -> {
         val sentences = sentencesOf(args)
@@ -152,7 +148,4 @@ object ReadAloudEvents {
   fun word(id: Int, start: Int, end: Int) = CoreHost.emit("readAloud", "word", JSONObject().put("id", id).put("start", start).put("end", end))
 
   fun mediaKey(keyCode: Int) = CoreHost.emit("readAloud", "mediaKey", JSONObject().put("keyCode", keyCode))
-
-  /** The speed changed on native's side (the watch, the app's control): the core keeps it and sends nothing back */
-  fun rate(rate: Float) = CoreHost.emit("readAloud", "rate", JSONObject().put("rate", rate.toString().toDouble()))
 }

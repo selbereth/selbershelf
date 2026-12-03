@@ -13,7 +13,7 @@ const val READ_ALOUD_FOCUS_REASON = "focus"
 fun readAloudKeepsFocus(playing: Boolean, reason: String?): Boolean = !playing && reason == READ_ALOUD_FOCUS_REASON
 
 /**
- * The thin speech queue of the core-owned read-aloud (coreRead on; the contract is the header of utils/core/modules/readAloud.js).
+ * The thin speech queue of the read-aloud (the contract is the header of utils/core/modules/readAloud.js).
  * It keeps only what the engine is saying: the sentences not finished yet, in order. No cursor, position, chapter, sleep or saving:
  * the core decides those from the events this reports.
  *
@@ -141,8 +141,7 @@ class ReadAloudQueue(
   }
 
   /**
-   * A speed changed on native's side (the watch, the app's control, the Pebble hub). The sentences not yet with the engine take it;
-   * nothing is cut off and no event is sent (the core is told by the rate event, see TtsService.nativeRateChanged).
+   * The speed changed. The sentences not yet with the engine take it; nothing is cut off and no event is sent (the core sent the speed).
    */
   fun setRate(rate: Float) {
     synchronized(lock) {

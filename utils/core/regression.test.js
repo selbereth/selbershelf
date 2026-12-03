@@ -2,7 +2,8 @@
  * Regression: the core's switches. Run with `npm run test:core` (from the repo root: the Kotlin sources are read from there).
  *
  * 1. Android's defaults are read from the real source, CoreSwitch.kt DEFAULTS (android-core-default, 2026-11-26): every switch is
- *    on except coreCast and coreRead. SystemConnector.kt answers system.flags with every one of them.
+ *    on except coreCast. SystemConnector.kt answers system.flags with every one of them. coreRead is not a switch: Android always
+ *    answers it on (CoreSwitch.READ_ALOUD_IN_CORE), so read-aloud is the core's there.
  * 2. With every switch off (each one is still an override, `--ez on false` from the debug receiver) the core must only read the
  *    switches and leave the work to Kotlin: no UI, saver, sleep, player, TTS, Pebble, cast or download call reaches native.
  * 3. With Android's defaults the core does take over (it sends more than the switch reads), and the Cast rules stay off
@@ -30,18 +31,21 @@ const androidDefaults = Object.fromEntries(
 )
 assert.deepStrictEqual(
   androidDefaults,
-  { coreSaver: true, coreSleep: true, coreUi: true, corePebble: true, coreDownload: true, corePlayer: true, coreTts: true, coreCast: false, coreRead: false },
-  'Android defaults: every switch on except coreCast and coreRead'
+  { coreSaver: true, coreSleep: true, coreUi: true, corePebble: true, coreDownload: true, corePlayer: true, coreTts: true, coreCast: false },
+  'Android defaults: every switch on except coreCast'
 )
+assert.ok(/const val READ_ALOUD_IN_CORE = true\b/.test(switchKt), 'coreRead is always on on Android (READ_ALOUD_IN_CORE), not a switch')
 console.log('ok    Android defaults (CoreSwitch.kt): ' + JSON.stringify(androidDefaults))
 
 const flagsLine = read('SystemConnector.kt').split('\n').find((l) => l.includes('"flags" ->'))
 assert.ok(flagsLine, 'SystemConnector.kt answers system.flags')
 const answered = [...flagsLine.matchAll(/\.put\("(\w+)", CoreSwitch\.(\w+)\)/g)].map((m) => {
+  if (m[2] === 'READ_ALOUD_IN_CORE') return m[1]
   assert.strictEqual(m[1], m[2], 'flag ' + m[1] + ' answers CoreSwitch.' + m[1])
   return m[1]
 })
-assert.deepStrictEqual(answered.slice().sort(), Object.keys(androidDefaults).sort(), 'system.flags answers every switch with a default')
+assert.deepStrictEqual(answered.filter((k) => k !== 'coreRead').sort(), Object.keys(androidDefaults).sort(), 'system.flags answers every switch with a default')
+assert.ok(answered.includes('coreRead'), 'system.flags answers coreRead (read-aloud is the core\'s on Android)')
 console.log('ok    system.flags (SystemConnector.kt) answers every switch')
 
 /**

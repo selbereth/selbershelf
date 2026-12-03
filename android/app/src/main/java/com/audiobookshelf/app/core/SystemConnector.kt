@@ -31,7 +31,7 @@ class SystemConnector(private val context: Context) : Connector {
         CoreHost.saverActive()
         reply(true, "")
       }
-      "flags" -> reply(true, JSONObject().put("coreSaver", CoreSwitch.coreSaver).put("coreSleep", CoreSwitch.coreSleep).put("coreUi", CoreSwitch.coreUi).put("corePebble", CoreSwitch.corePebble).put("coreDownload", CoreSwitch.coreDownload).put("corePlayer", CoreSwitch.corePlayer).put("coreTts", CoreSwitch.coreTts).put("coreCast", CoreSwitch.coreCast).put("coreRead", CoreSwitch.coreRead).toString())
+      "flags" -> reply(true, JSONObject().put("coreSaver", CoreSwitch.coreSaver).put("coreSleep", CoreSwitch.coreSleep).put("coreUi", CoreSwitch.coreUi).put("corePebble", CoreSwitch.corePebble).put("coreDownload", CoreSwitch.coreDownload).put("corePlayer", CoreSwitch.corePlayer).put("coreTts", CoreSwitch.coreTts).put("coreCast", CoreSwitch.coreCast).put("coreRead", CoreSwitch.READ_ALOUD_IN_CORE).toString())
       else -> reply(false, "unknown system.$method")
     }
   }

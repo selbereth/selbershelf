@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.AudioManager
 import android.util.Log
 import com.audiobookshelf.app.core.CoreHost
-import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.server.ApiHandler
 import okhttp3.OkHttpClient
@@ -24,14 +23,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 class PebblePrimitives(private val context: Context) {
   private val tag = "PebblePrimitives"
   private val audio = AudioPrimitives(context)
-  private val tts = TtsPrimitives(context)
   private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
 
   fun release() = audio.release()
 
   /** Runs [method] (like "audio.state") with [input]; the result goes back to the page as JSON */
   suspend fun call(method: String, input: JSONObject): Any? {
-    if (refusedWhileCoreRead(method, CoreSwitch.coreRead)) throw IllegalStateException("read-aloud runs in the core (coreRead): $method refused")
     return dispatch(method, input)
   }
 
@@ -44,14 +41,6 @@ class PebblePrimitives(private val context: Context) {
     "audio.setSpeed" -> audio.setSpeed(input.optDouble("speed", 1.0).toFloat())
     "audio.start" -> audio.start(input.optString("libraryItemId").ifEmpty { null }, input.optString("localLibraryItemId").ifEmpty { null })
     "audio.awaitPlaying" -> audio.awaitPlaying()
-    "tts.state" -> tts.state()
-    "tts.playPause" -> tts.playPause()
-    "tts.pause" -> tts.pause()
-    "tts.skip" -> tts.skip(input.optBoolean("forward"))
-    "tts.skipChapter" -> tts.skipChapter(input.optBoolean("forward"))
-    "tts.setRate" -> tts.setRate(input.optDouble("rate", 1.0).toFloat())
-    "tts.resume" -> tts.resume(input.optString("session"))
-    "tts.startNew" -> tts.startNew(input.toString())
     "device.volume" -> volume()
     "device.boost" -> DeviceManager.deviceData.deviceSettings?.volumeBoost ?: 0
     "device.setBoost" -> setBoost(input.optInt("db"))
@@ -62,14 +51,6 @@ class PebblePrimitives(private val context: Context) {
     "local.ebookProgress" -> ebookProgress(input.optString("id"))
     "pebble.send" -> PebbleListenerService.send(input.getJSONArray("items"))
     else -> throw IllegalArgumentException("Unknown primitive $method")
-  }
-
-  companion object {
-    /**
-     * With coreRead on the read-aloud (`tts.*`) is the core's: the native primitive would read the snapshot the core no longer
-     * writes, or start the hidden page. Refused here so a stale call cannot start a second speaker.
-     */
-    fun refusedWhileCoreRead(method: String, coreRead: Boolean): Boolean = coreRead && method.startsWith("tts.")
   }
 
   private suspend fun coreCall(method: String, args: JSONObject): String? = suspendCancellableCoroutine { continuation ->
