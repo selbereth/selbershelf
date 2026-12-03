@@ -99,6 +99,7 @@
  */
 import { COLLECTIONS, localMediaProgressId } from './dbRules'
 import { writeReadingPosition, SNAPSHOT_MS, PROGRESS_MS } from './ttsProgress'
+import { importOldData, markerKey, parseOld } from './readAloudImport'
 import { HISTORY_SENTENCES } from './ttsSentences'
 
 export const SAVE_MS = SNAPSHOT_MS // the session record (ttsSession.js PERSIST_INTERVAL)
@@ -1250,6 +1251,17 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     cmd('sleep', (a) => (tts ? tts.sleep(a.op, a) : { ok: false }))
     cmd('history', (a) => historyOf(a.itemId))
     cmd('historyMark', (a) => historyMark(a))
+    // The screen hands over its localStorage values once (utils/tts/readAloudImport.js). Not through cmd(): the import runs with the switch off
+    bridge.serve('core', 'readAloud.importDone', async (a) => ({ done: await importDoneOf((a && a.source) || 'web') }))
+    bridge.serve('core', 'readAloud.importOld', async (a) => {
+      const r = await runImport(() => importOld({ source: (a && a.source) || 'web', payload: a || {} }))
+      // A session that was not there at start is restored now (paused; previewed only when the switch is on, as at start)
+      if (r.session === 'written' && !S) {
+        await run(restore).catch((e) => log('readAloud: restore after the import failed: ' + (e && e.message)))
+        await run(previewAtStart).catch((e) => log('readAloud: preview after the import failed: ' + (e && e.message)))
+      }
+      return r
+    })
   }
 
   // ---- events from native ----
@@ -1396,6 +1408,40 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return (data && data.lastServerConnectionConfigId) || null
   }
 
+  // ---- the one-time import of the old read-aloud data (readAloudImport.js, step S4) ----
+  // Its own queue, not run(): the import also runs with the switch off (the watch can start a book with no screen)
+  let importQueue = Promise.resolve()
+  const runImport = (fn) => {
+    const p = importQueue.then(fn)
+    importQueue = p.then(
+      () => {},
+      () => {}
+    )
+    return p
+  }
+  const importDoneOf = (source) => db.serial(() => db.store.get(COLLECTIONS.readAloud, markerKey(source))).then((m) => !!m && m.done === true)
+
+  /** Imports one source (inside runImport). The device data gives the signed-in account; nothing is written for another one */
+  async function importOld({ source, payload }) {
+    const device = db.methods && db.methods.getDeviceData ? await db.methods.getDeviceData({}) : null
+    return importOldData({ db, source, payload: payload || {}, device, now: now() })
+  }
+
+  /** The Android native values (TtsSnapshot.session, TtsController.savedRate). Both reads must answer, or nothing is marked and the next start tries again */
+  async function importNative() {
+    if (await importDoneOf('native')) return { done: true, source: 'native' }
+    let snap
+    let speed
+    try {
+      snap = await bridge.call('tts', 'getSnapshot', {})
+      speed = await bridge.call('tts', 'getRate', {})
+    } catch (e) {
+      log('readAloud: the old native session is not readable, the import waits for the next start: ' + (e && e.message))
+      return { done: false, source: 'native', waiting: true }
+    }
+    return importOld({ source: 'native', payload: { session: parseOld(snap && snap.session), rate: speed && speed.rate } })
+  }
+
   /**
    * Sign-out (db.js logout): the session of a server account is forgotten, a running one is stopped first (native), and nothing
    * is saved to the server. A session without an account (none was known when it started) is left alone.
@@ -1458,7 +1504,9 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'focusGained', () => run(() => onFocusGained()).catch(() => {}))
     bridge.on('readAloud', 'rate', (d) => run(() => onNativeRate(d || {})).catch(() => {}))
     if (db.onSignOut) db.onSignOut(() => run(signOutRule).catch(() => {}))
-    return run(restore)
+    return runImport(importNative)
+      .catch((e) => log('readAloud: import of the old data failed: ' + (e && e.message)))
+      .then(() => run(restore))
       .catch((e) => log('readAloud: restore failed: ' + (e && e.message)))
       .then(() => run(previewAtStart))
       .catch((e) => log('readAloud: preview at start failed: ' + (e && e.message)))
