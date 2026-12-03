@@ -156,6 +156,17 @@ function bookIds(req = {}) {
 /** What native shows and speaks with (the notification's title, author and cover; the voice and language), from the session */
 const metaOf = (s) => ({ title: s.title || '', author: s.author || '', coverUri: s.coverUri || '', voiceId: s.voiceId || null, lang: s.lang || null })
 const openArgs = (r) => (r.localLibraryItemId ? { localLibraryItemId: r.localLibraryItemId } : { libraryItemId: r.serverLibraryItemId, serverConnectionConfigId: r.serverConnectionConfigId })
+/**
+ * Debug only (the read-aloud e2e script): while the store key debug/traceSpeech is true, each spoken sentence is logged with its id
+ * and cfi. Nothing is logged when the key is absent, which is always in a release.
+ */
+async function traceSpeech(db) {
+  try {
+    return (await db.store.get('debug', 'traceSpeech')) === true
+  } catch (e) {
+    return false
+  }
+}
 const sameBook = (r, req) => (!!req.localLibraryItemId && r.localLibraryItemId === req.localLibraryItemId) || (!!req.libraryItemId && r.serverLibraryItemId === req.libraryItemId)
 
 /**
@@ -1070,6 +1081,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       if (d.id === S.speakingId) S.speakingDone = true
       S.cfi = entry.cfi
       S.spine = entry.spine
+      if (await traceSpeech(db)) log(`readAloud: spoke id=${d.id} cfi=${entry.cfi} spine=${entry.spine} queued=${S.inNative}`)
       const fraction = S.handle ? S.handle.percentOf(entry.cfi) : null
       S.fraction = fraction
       if (fraction !== null) S.percent = fraction * 100

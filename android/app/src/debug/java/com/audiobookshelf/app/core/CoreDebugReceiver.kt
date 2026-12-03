@@ -122,22 +122,24 @@ class CoreDebugReceiver : BroadcastReceiver() {
       // Read-aloud e2e (debug only, no server): registers an EPUB the app can read as a downloaded local book with no server connection.
       //   --es path <file, default /data/local/tmp/read-e2e-long.epub> --es id <item id, default debug-epub-book> --es title <title>
       // The file is copied into the app's files dir and the item is saved through DbManager (the store the core's db reads)
-      "importBook" -> Thread {
-        try {
-          importBook(app, intent.getStringExtra("path") ?: DEBUG_EPUB, intent.getStringExtra("id") ?: DEBUG_BOOK_ID, intent.getStringExtra("title") ?: "Debug EPUB")
-        } catch (e: Exception) {
-          Log.e("CoreDebug", "importBook failed: ${e.message}", e)
-        }
-      }.start()
+      "importBook" -> try {
+        importBook(app, intent.getStringExtra("path") ?: DEBUG_EPUB, intent.getStringExtra("id") ?: DEBUG_BOOK_ID, intent.getStringExtra("title") ?: "Debug EPUB")
+      } catch (e: Throwable) {
+        Log.e("CoreDebug", "importBook failed: ${e.message}", e)
+      }
       // Read-back for the e2e: the local progress of the book, the read-aloud session record (last sentence id and cfi), the speed
       // and the book's history, to logcat (tag CoreDebug). --es id <item id>
-      "readBack" -> Thread {
-        try {
-          readBack(app, intent.getStringExtra("id") ?: DEBUG_BOOK_ID)
-        } catch (e: Exception) {
-          Log.e("CoreDebug", "readBack failed: ${e.message}", e)
-        }
-      }.start()
+      // Debug only: the core logs each spoken sentence (readAloud: spoke id=..) while this is on. --ez on true|false (default off)
+      "traceSpeech" -> {
+        Store.init(app)
+        Store.put("debug", "traceSpeech", if (intent.getBooleanExtra("on", false)) "true" else "false")
+        Log.i("CoreDebug", "traceSpeech written on=${intent.getBooleanExtra("on", false)}")
+      }
+      "readBack" -> try {
+        readBack(app, intent.getStringExtra("id") ?: DEBUG_BOOK_ID)
+      } catch (e: Throwable) {
+        Log.e("CoreDebug", "readBack failed: ${e.message}", e)
+      }
       "stop" -> CoreHost.stop()
       "crash" -> CoreHost.crashForTest()
       "timers" -> CoreHost.callUp("core", "timerTest", JSONObject().put("sleepMs", intent.getIntExtra("sleepMs", 60000)).put("durationMs", intent.getIntExtra("durationMs", 300000)), 5000) { _, _ -> }
@@ -195,7 +197,14 @@ class CoreDebugReceiver : BroadcastReceiver() {
 }
 
 private const val DEBUG_EPUB = "/data/local/tmp/read-e2e-long.epub"
-private const val DEBUG_BOOK_ID = "debug-epub-book"
+// The "local" prefix matters: the core's UI-open cleanup (dbRules.staleLocalMediaProgressIds) drops the progress of any
+// media progress whose id does not start with "local". The script's book ids start with "local" too.
+private const val DEBUG_BOOK_ID = "local-debug-epub-book"
+/**
+ * The debug book is kept by the core's UI-open cleanup (dbRules.cleanLocalLibraryItem removes a local item whose
+ * serverConnectionConfigId is null). No server config has this id, so nothing is ever sent to a server for it.
+ */
+private const val DEBUG_LOCAL_CONFIG = "debug-local-only"
 
 /**
  * Debug only: copies [source] into the app's files dir and saves it as a downloaded book with no server connection, through
@@ -216,7 +225,7 @@ private fun importBook(app: android.content.Context, path: String, id: String, t
   val ebook = EBookFile("", fileMeta, "epub", true, fileId, uri)
   val book = Book(metadata, null, listOf(), null, null, mutableListOf(), ebook, size, 0.0, 0)
   val file = LocalFile(fileId, target.name, uri, dir.absolutePath, target.absolutePath, "application/epub+zip", size)
-  val item = LocalLibraryItem(id, "", dir.absolutePath, target.absolutePath, uri, false, "book", book, mutableListOf(file), null, null, true, null, null, null, null)
+  val item = LocalLibraryItem(id, "", dir.absolutePath, target.absolutePath, uri, false, "book", book, mutableListOf(file), null, null, true, DEBUG_LOCAL_CONFIG, null, null, null)
   DeviceManager.dbManager.saveLocalLibraryItem(item)
   Log.i("CoreDebug", "importBook saved id=$id title=$title bytes=$size file=${target.absolutePath}")
 }
