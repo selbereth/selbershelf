@@ -503,6 +503,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.cfi = cfi || null
     S.spine = spine
     movedTo(cfi, spine, atSpine)
+    S.placeMoved = false
     S.stream = S.handle.sentences(atSpine ? { startSpine: spine, startAtSpine: true } : { startSpine: spine, startCfi: cfi || undefined })
     // Every section from here on is whole in the buffer once the forward stream has passed it. The start section is only whole
     // from its start place, its earlier part is the history (ttsSession.js fullFrom)
@@ -659,7 +660,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    * place, its record and its chapter sleep; the book is closed (opened again when it is needed) and the stream is released. Nothing is
    * written here: the record already holds the place.
    */
-  function markGone() {
+  function markGone({ keepHandle = false } = {}) {
     clearWord()
     if (!S) return
     S.started = false
@@ -680,6 +681,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.pauseChosen = null
     S.preview = null
     const h = S.handle
+    if (keepHandle) return
     S.handle = null
     try {
       if (h) h.close()
@@ -787,7 +789,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   async function resumeSession(req) {
     if (!S) throw new Error('nothing to resume')
     S.error = null
-    if (S.started && S.handle) return play()
+    if (S.started && S.handle && !S.placeMoved) return play()
     if (!S.handle) {
       S.handle = await openHandle(S, req && req.savedLocations)
       setChapters()
@@ -924,8 +926,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    * A reader of the sentences around the buffer, by absolute index: negative and past-the-end indexes are read from the book
    * (the sentences after the buffer, the sentences before it with the earlier sections). Returns null past either end of the book.
    */
-  function sentenceReader() {
-    const buf = S.buffer
+  function sentenceReader(buf = S.buffer) {
     const first = buf[0]
     const last = buf[buf.length - 1]
     const fwd = []
@@ -1010,9 +1011,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!S) return stateOf()
     const n = Math.trunc(Number(count)) || 0
     if (!n) return stateOf()
-    // A paused (restored) session restarts at its place, as a skip of a running one restarts native
+    // A restored session (not running) restarts at its place, as before. A running paused one moves without speaking (skipWhilePaused)
     if (!S.started) await resumeSession({})
     if (!S.started) return stateOf()
+    if (!S.playing) return skipWhilePaused(by, n)
     // The sentence being read, or the one after it when that one has finished
     const baseId = S.speakingId === null ? null : S.speakingDone ? S.speakingId + 1 : S.speakingId
     const base = baseId === null ? -1 : indexOfId(baseId)
@@ -1025,6 +1027,66 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const entry = await at(target)
     if (!entry) return stateOf()
     await restartAt({ cfi: entry.cfi, spine: entry.spine }, true)
+    return stateOf()
+  }
+
+  /**
+   * The sentences a paused skip counts from, as a reader's buffer and the index of the sentence being read. The running session's
+   * buffer when it holds that sentence; else the book from the saved place (a restored session has no buffer).
+   */
+  async function pausedAnchor() {
+    if (S.started && S.buffer.length) {
+      const baseId = S.speakingId === null ? null : S.speakingDone ? S.speakingId + 1 : S.speakingId
+      const base = baseId === null ? -1 : indexOfId(baseId)
+      if (base >= 0) return { buf: S.buffer, base }
+    }
+    if (!S.cfi) return null
+    // The history the book gives before the place, then the place itself (flagged atStart), as a sentence stream starts
+    const buf = []
+    for await (const s of S.handle.sentences({ startSpine: S.spine, startCfi: S.cfi })) {
+      buf.push({ id: s.id, text: s.text, cfi: s.cfi, spine: s.spine, paragraph: s.paragraph })
+      if (s.atStart) return { buf, base: buf.length - 1 }
+    }
+    return null
+  }
+
+  /**
+   * A skip while a running session is paused: as Kotlin's skip but nothing is spoken. The place moves to the target sentence and is saved;
+   * native's paused queue is released (stop), so a play restarts native there (resumeSession). The book stays open.
+   */
+  async function skipWhilePaused(by, n) {
+    if (!S.handle) await preview() // opens the book (nothing is sent)
+    if (!S || !S.handle) return stateOf()
+    const anchor = await pausedAnchor()
+    if (!anchor) return stateOf()
+    const at = sentenceReader(anchor.buf)
+    const target = by === 'paragraph' ? await stepParagraphs(at, anchor.base, n) : await stepSentences(at, anchor.base, n)
+    if (target === anchor.base) return stateOf()
+    const entry = await at(target)
+    if (!entry) return stateOf()
+    if (S.started) {
+      try {
+        await native('stop', {})
+      } catch (e) {
+        if (!isGone(e)) log('readAloud: stop failed: ' + (e && e.message))
+      }
+    }
+    // The native queue is released and the buffer dropped; the session stays started (so the next skip is a paused skip too) and
+    // the book stays open. placeMoved: a play restarts native at the new place (resumeSession)
+    markGone({ keepHandle: true })
+    S.started = true
+    S.doneSent = true
+    S.placeMoved = true
+    S.cfi = entry.cfi
+    S.spine = entry.spine
+    S.chapterIndex = chapterIndexOf(entry.spine)
+    S.intoChapter = 0
+    movedTo(entry.cfi, entry.spine, false)
+    S.positionDirty = true
+    await saveNow(now())
+    const { items, currentId } = await previewSentences(S.handle, S.spine, S.cfi)
+    S.preview = { state: 'ready', items, currentId }
+    emitToUi('readAloudPreview', previewOf()) // the sentences around the new place, for the screen
     return stateOf()
   }
 
@@ -1041,7 +1103,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   async function play() {
     if (!S || S.playing) return stateOf()
     S.error = null
-    if (!S.started) return resumeSession({})
+    if (!S.started || S.placeMoved) return resumeSession({})
     S.focusPaused = false
     try {
       await native('play', { rate: S.rate })

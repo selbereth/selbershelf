@@ -846,6 +846,23 @@ await test('REAL handle: a rewind of ten sentences from the start of the loaded 
   assert.strictEqual(restartText(t), realSentence(0, 20))
 })
 
+await test('REAL handle: back by paragraph while paused moves the place without speaking, and walks back across the chapter boundary', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) }) // a paragraph start in chapter two
+  await t.mod.pause()
+  const restarts = t.native.callsOf('restart').length
+  for (let i = 0; i < 14; i++) {
+    await t.mod.skip('paragraph', -1)
+    // the native queue plays what it was sent: nothing is, while paused, so the place only moves by the skips
+    await t.native.step(10, t.clock.t)
+  }
+  assert.strictEqual(t.native.callsOf('restart').length, restarts, 'a paused skip sends no restart (nothing is spoken)')
+  assert.strictEqual(t.mod.state().playing, false)
+  assert.strictEqual(t.mod.state().cfi, realCfi(0, 20), 'the fourteenth paragraph back is the paragraph of sentences 20-24 in chapter one')
+  await t.mod.play()
+  assert.strictEqual(restartText(t), realSentence(0, 20), 'play speaks from the place the skips reached')
+})
+
 await test('REAL handle: a section that never loads ends the read in the error path instead of hanging', async () => {
   const t = await setup({ real: { stallSpine: 1 } })
   let settled = false
