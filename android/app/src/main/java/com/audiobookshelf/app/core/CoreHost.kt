@@ -1,6 +1,7 @@
 package com.audiobookshelf.app.core
 
 import com.audiobookshelf.app.managers.DbManager
+import com.audiobookshelf.app.tts.TtsService
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
@@ -40,8 +41,54 @@ object CoreHost {
   private val connectors = ConcurrentHashMap<String, Connector>()
   private val nextUpId = AtomicInteger(1)
   private val waitingUp = ConcurrentHashMap<Int, (Boolean, String) -> Unit>()
+  // Health (CoreHealth): the saver's acknowledgement and the time of READY, both for the current page only
+  @Volatile private var saverAcked = false
+  @Volatile private var readyAt = 0L
+  private var healthOn = false
+  private var episode = CoreHealth.Episode() // main thread only: the restarts since the last acknowledgement
 
   val isReady get() = ready
+
+  /** The core's saver says it is active (`system.saverActive`), for the current page. Ends the failure episode. */
+  fun saverActive() {
+    main.post {
+      saverAcked = true
+      episode = CoreHealth.onAcked()
+    }
+  }
+
+  /** Runs every [CoreHealth.CHECK_MS] once started; the chain stays for the life of the process */
+  private val healthCheck = object : Runnable {
+    override fun run() {
+      checkHealth()
+      main.postDelayed(this, CoreHealth.CHECK_MS)
+    }
+  }
+
+  private fun checkHealth() {
+    if (webView == null) return
+    val now = SystemClock.elapsedRealtime()
+    val problem = CoreHealth.decide(
+      saverSwitchOn = CoreSwitch.coreSaver,
+      active = playbackOrReadAloudActive(),
+      ready = ready,
+      saverAcked = saverAcked,
+      sinceStartMs = now - startedAt,
+      sinceReadyMs = now - readyAt,
+      failures = episode.failures
+    )
+    if (problem == CoreHealth.Problem.NONE) return
+    val alert = CoreHealth.shouldAlert(episode)
+    episode = CoreHealth.onRestart(episode)
+    Log.e(TAG, "progress is not being saved: core $problem, restarting the core page (restart ${episode.failures}, next wait ${CoreHealth.waitMs(episode.failures) / 1000} s)")
+    restartPage()
+    // The same alert as a failed sync (the player shows it), once per failure episode
+    if (alert) runCatching { PlayerConnector.service?.alertSyncFailing() }
+  }
+
+  private fun playbackOrReadAloudActive(): Boolean =
+    runCatching { PlayerConnector.service?.currentPlayer?.isPlaying == true }.getOrDefault(false) ||
+      runCatching { TtsService.instance?.controller?.playing == true }.getOrDefault(false)
 
   /** The application context the core was started with (null before the first start) */
   fun appContext(): Context? = app
@@ -55,6 +102,10 @@ object CoreHost {
     // The saver switch is read once per process, before any playback can start (Kotlin and the core must agree)
     CoreSwitch.load(context)
     main.post {
+      if (!healthOn) {
+        healthOn = true
+        main.postDelayed(healthCheck, CoreHealth.CHECK_MS)
+      }
       if (webView != null) return@post
       app = context.applicationContext
       // The core reads the device data from the store, so every process that starts the core opens the database the way the
@@ -87,6 +138,7 @@ object CoreHost {
   private fun create() {
     val context = app ?: return
     ready = false
+    saverAcked = false
     startedAt = SystemClock.elapsedRealtime()
     val assets = WebViewAssetLoader.AssetsPathHandler(context)
     val loader = WebViewAssetLoader.Builder().setDomain("localhost").setHttpAllowed(true)
@@ -107,17 +159,22 @@ object CoreHost {
 
       override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
         Log.w(TAG, "renderer gone crashed=${detail.didCrash()}: restarting, ${queue.size} queued")
-        main.post {
-          runCatching { v.destroy() }
-          webView = null
-          // Nobody can answer these now; events stay queued and are replayed to the new page
-          waitingUp.keys.toList().forEach { id -> waitingUp.remove(id)?.invoke(false, "core restarted") }
-          create()
-        }
+        main.post { restartPage() }
         return true // handled: the app process stays alive
       }
     }
     view.loadUrl("http://localhost/core/index.html")
+  }
+
+  /**
+   * A new page in place of the current one (renderer crash, or the health check). Events still queued are replayed to the new
+   * page when it is ready; the calls up that wait for an answer fail now (nobody can answer them).
+   */
+  private fun restartPage() {
+    webView?.let { runCatching { it.destroy() } }
+    webView = null
+    waitingUp.keys.toList().forEach { id -> waitingUp.remove(id)?.invoke(false, "core restarted") }
+    create()
   }
 
   fun stop() = main.post {
@@ -173,6 +230,7 @@ object CoreHost {
     fun ready() {
       main.post {
         ready = true
+        readyAt = SystemClock.elapsedRealtime()
         Log.i(TAG, "READY after ${SystemClock.elapsedRealtime() - startedAt} ms, replaying ${queue.size} queued")
         while (queue.isNotEmpty()) queue.removeFirst().invoke()
       }

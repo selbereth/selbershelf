@@ -30,10 +30,20 @@ export const MIN_LISTEN_MS = 1000 // :233
 export const ALERT_AFTER_FAILURES = 2 // :284, :311
 export const PLAYMETHOD_LOCAL = 3 // player/PlayerConstants.kt:12
 export const POSITION_TIMEOUT_MS = 3000 // core choice: a silent native must not hang the saver (Kotlin has no timeout)
+export const FLAGS_TIMEOUT_MS = 3000 // the switch read: a hung call is a failure and is tried again
+export const FLAGS_RETRY_MS = 1000 // first wait after a failed read; doubles up to FLAGS_RETRY_MAX_MS
+export const FLAGS_RETRY_MAX_MS = 30000
 
 const NOT_ATTEMPTED = Object.freeze({ serverSyncAttempted: false, serverSyncSuccess: null, serverSyncMessage: null }) // :295, :321
 const clone = (o) => JSON.parse(JSON.stringify(o))
 const sessionIsLocal = (s) => s.playMethod === PLAYMETHOD_LOCAL // PlaybackSession.kt isLocal
+const withTimeout = (p, ms, what) => {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(what + ' within ' + ms + ' ms')), ms)
+  })
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
+}
 
 export function saverModule(bridge, {
   progress,
@@ -44,7 +54,10 @@ export function saverModule(bridge, {
   alert = () => {}, // alert('success' | 'failing'): MediaProgressSyncer.kt:279, :285, :306, :312 (the UI shows it)
   emit = () => {}, // emit(event, data): onLocalMediaProgressUpdate (:344)
   legacyTimeListening = false,
-  positionTimeoutMs = POSITION_TIMEOUT_MS
+  positionTimeoutMs = POSITION_TIMEOUT_MS,
+  flagsTimeoutMs = FLAGS_TIMEOUT_MS,
+  retryMs = FLAGS_RETRY_MS,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 } = {}) {
   let session = null // the open session (Kotlin currentPlaybackSession)
   let running = false // Kotlin listeningTimerRunning (:36)
@@ -52,10 +65,37 @@ export function saverModule(bridge, {
   let lastSyncT = null // Kotlin lastSyncTime (:38): window start, each local save, each successful server send; null after a pause
   let unsentSec = 0 // server sessions: seconds counted since the last successful send (the payload of the next send)
   let failedSyncs = 0 // Kotlin failedSyncs (:39)
+  let finishedWritten = false // the Finished history event is written once per session (MediaProgressSyncer.kt finished(), :193)
   let net = { connected: false, metered: true } // no network event yet: not connected
   let queue = Promise.resolve() // every event and tick runs here, one after the other
   // The switch (system.flags coreSaver), set by start(). Off until the answer says on: nothing below runs while it is off.
   let gate = Promise.resolve(false)
+
+  /**
+   * Reads the switch until it is known. A call that hangs (no answer within flagsTimeoutMs) or fails is logged and tried again,
+   * with a growing wait, so a late native does not leave the saver off for good. When on, it tells native (system.saverActive):
+   * native's health check restarts the core if that never arrives while playback runs.
+   */
+  async function readGate() {
+    let wait = retryMs
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const f = await withTimeout(bridge.call('system', 'flags', {}), flagsTimeoutMs, 'no answer from native')
+        const on = f?.coreSaver === true
+        if (!on) {
+          log('saver: off (the switch is off)')
+          return false
+        }
+        log('saver: active')
+        bridge.call('system', 'saverActive', {}).catch((e) => log('saver: system.saverActive failed: ' + (e && e.message)))
+        return true
+      } catch (e) {
+        log(`saver: the switch could not be read (attempt ${attempt}: ${e && e.message}), retrying in ${wait} ms`)
+        await sleep(wait)
+        wait = Math.min(wait * 2, FLAGS_RETRY_MAX_MS)
+      }
+    }
+  }
 
   // Runs fn in order, but only while the switch is on (Kotlin keeps saving while it is off)
   const enqueue = (fn) => {
@@ -78,12 +118,7 @@ export function saverModule(bridge, {
    * open session is restored (after a core restart). Call once, when the core is created.
    */
   function start() {
-    gate = bridge
-      .call('system', 'flags', {})
-      .then((f) => f?.coreSaver === true, (e) => {
-        log('saver: the switch could not be read, the core saver stays off: ' + (e && e.message))
-        return false
-      })
+    gate = readGate()
     bridge.on('system', 'network', (d) => {
       net = { connected: d.connected === true, metered: d.metered !== false }
     })
@@ -138,6 +173,7 @@ export function saverModule(bridge, {
     lastSyncT = null
     unsentSec = 0
     failedSyncs = 0
+    finishedWritten = false
     await persistOpen()
   }
 
@@ -147,8 +183,10 @@ export function saverModule(bridge, {
       case 'playing':
         return playing(at)
       case 'paused':
-      case 'ended': // ExoPlayer stops playing at the end: Kotlin's pause() runs first (PlayerListener.kt:41-115), then the ENDED
-        return paused(d.positionSec, at) //     handler finds the timer stopped (finished(), :181-183, returns at once)
+      case 'paused':
+        return paused(d.positionSec, at)
+      case 'ended': // ExoPlayer stops playing at the end (PlayerListener.kt:150): the pause, then the Finished event
+        return ended(d.positionSec, at)
       case 'seeked':
         return seeked(d.positionSec)
       case 'closed':
@@ -170,6 +208,19 @@ export function saverModule(bridge, {
     accountedT = at
     lastSyncT = at
     startTimer()
+  }
+
+  /**
+   * The end of the media. Kotlin's finished() (:181-195) writes Finished only while its timer still runs, and the pause that
+   * ExoPlayer reports first stops it, so Kotlin writes the Pause and no Finished. The core keeps the Pause and writes Finished
+   * once after it, whichever of the two events came first.
+   */
+  async function ended(positionSec, at) {
+    if (running) await paused(positionSec, at)
+    if (!session || finishedWritten) return
+    finishedWritten = true
+    await dbEvent('Finished', null)
+    await persistOpen()
   }
 
   async function paused(positionSec, at) {
@@ -354,6 +405,7 @@ export function saverModule(bridge, {
     lastSyncT = null
     unsentSec = 0
     failedSyncs = 0
+    finishedWritten = false
   }
 
   /**
