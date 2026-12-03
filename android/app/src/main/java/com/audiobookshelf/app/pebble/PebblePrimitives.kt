@@ -3,6 +3,7 @@ package com.audiobookshelf.app.pebble
 import android.content.Context
 import android.media.AudioManager
 import android.util.Log
+import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.device.DeviceManager
 import com.audiobookshelf.app.server.ApiHandler
 import okhttp3.OkHttpClient
@@ -26,7 +27,12 @@ class PebblePrimitives(private val context: Context) {
   fun release() = audio.release()
 
   /** Runs [method] (like "audio.state") with [input]; the result goes back to the page as JSON */
-  suspend fun call(method: String, input: JSONObject): Any? = when (method) {
+  suspend fun call(method: String, input: JSONObject): Any? {
+    if (refusedWhileCoreRead(method, CoreSwitch.coreRead)) throw IllegalStateException("read-aloud runs in the core (coreRead): $method refused")
+    return dispatch(method, input)
+  }
+
+  private suspend fun dispatch(method: String, input: JSONObject): Any? = when (method) {
     "audio.state" -> audio.state()
     "audio.playPause" -> audio.playPause()
     "audio.pause" -> audio.pause()
@@ -49,6 +55,14 @@ class PebblePrimitives(private val context: Context) {
     "local.ebookProgress" -> ebookProgress(input.optString("id"))
     "pebble.send" -> PebbleListenerService.send(input.getJSONArray("items"))
     else -> throw IllegalArgumentException("Unknown primitive $method")
+  }
+
+  companion object {
+    /**
+     * With coreRead on the read-aloud (`tts.*`) is the core's: the native primitive would read the snapshot the core no longer
+     * writes, or start the hidden page. Refused here so a stale call cannot start a second speaker.
+     */
+    fun refusedWhileCoreRead(method: String, coreRead: Boolean): Boolean = coreRead && method.startsWith("tts.")
   }
 
   private fun volume(): Int = (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -94,6 +108,7 @@ class PebblePrimitives(private val context: Context) {
 
   private fun ebookProgress(id: String): Any {
     val progress = DeviceManager.dbManager.getLocalMediaProgress(id) ?: return JSONObject.NULL
-    return JSONObject().put("ebookLocation", progress.ebookLocation ?: "").put("ebookProgress", progress.ebookProgress ?: 0.0)
+    // lastUpdate: the hub starts from the newer of this and the server's place (hub.js ebookPlace)
+    return JSONObject().put("ebookLocation", progress.ebookLocation ?: "").put("ebookProgress", progress.ebookProgress ?: 0.0).put("lastUpdate", progress.lastUpdate)
   }
 }

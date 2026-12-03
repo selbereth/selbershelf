@@ -869,4 +869,31 @@ await test('a native speed change (rate event) is kept by the core, stored, and 
   assert.strictEqual(t.native.callsOf('play').at(-1).args.rate, 2, 'the next play uses it')
 })
 
+await test('the session says when the core last changed it: a restored one from its record, a running one from the sentences', async () => {
+  const restored = await setup({ known: true, saved: savedRecord({ savedAt: 777 }) })
+  assert.strictEqual(restored.mod.state().updatedAt, 777)
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  assert.strictEqual(t.mod.state().updatedAt, t.clock.t)
+  t.clock.t += 5000
+  await t.native.step(1, t.clock.t)
+  assert.strictEqual(t.mod.state().updatedAt, t.clock.t)
+})
+
+await test('enabled() is the switch: true with coreRead on, false with it off', async () => {
+  assert.strictEqual(await (await setup({ coreRead: true })).mod.enabled(), true)
+  assert.strictEqual(await (await setup({ coreRead: false })).mod.enabled(), false)
+})
+
+await test('playPause toggles a running session: pause when playing, play when paused', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.mod.playPause()
+  assert.strictEqual(t.native.callsOf('pause').length, 1)
+  assert.strictEqual(t.mod.state().playing, false)
+  await t.mod.playPause()
+  assert.strictEqual(t.native.callsOf('play').length, 1)
+  assert.strictEqual(t.mod.state().playing, true)
+})
+
 console.log(`\n${passed} readAloud tests passed`)

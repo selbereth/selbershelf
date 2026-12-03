@@ -75,8 +75,6 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   sleep.start()
   // The UI mirror of the device data (Phase 6): reads the switch system.flags {coreUi}, default off
   db.start()
-  // The Pebble watch logic (Phase 7): runs only when native calls `pebble` / `run` (switch corePebble on)
-  const pebble = pebbleModule(bridge, { api, server, db, log })
   // Download decisions (Phase 8, slice 1): pure calls, answered on demand while the switch coreDownload is on in native
   downloadsModule(bridge, { log })
   // Player control (Phase 9, slice 1): the auto-rewind after a pause. start() reads the switch system.flags {corePlayer}, default off
@@ -115,6 +113,9 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   // Read-aloud owned by the core (slice S3a): reads the switch coreRead (default off). Nothing runs until it is on
   const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log, emitToUi: (event, data) => emitToUi(event, data), tts: { sentenceDone: (nextSpine) => tts.sentenceDone(nextSpine), resetChapter: () => tts.resetChapter(), sleep: (op, args) => tts.sleep(op, args) } })
   readAloud.start()
+  // The Pebble watch logic (Phase 7): runs only when native calls `pebble` / `run` (switch corePebble on, or coreRead on: the watch's
+  // read-aloud is then the core's). Made after readAloud: with coreRead on its tts primitives are the readAloud session's
+  const pebble = pebbleModule(bridge, { api, server, db, readAloud, log })
 
   // The UI says hello when it opens; the core answers and also sends an event, so both directions can be seen
   bridge.serve('core', 'hello', () => {

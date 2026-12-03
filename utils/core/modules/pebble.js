@@ -39,10 +39,76 @@ export function sessionOf(s) {
   return { title: s.displayTitle || '', duration: s.duration || 0, chapters: (s.chapters || []).map((c) => ({ title: c.title, start: c.start, end: c.end })) }
 }
 
-export function pebbleModule(bridge, { api, server, db, log = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+/**
+ * The read-aloud primitives of the watch when the core owns read-aloud (switch coreRead): the same shape as the native `tts.*`
+ * primitives (hub.js top), answered from the core's session (readAloud.js). Nothing here keeps a copy: the snapshot is the session
+ * as it is in the core, `updatedAt` is when the core last changed it.
+ */
+export function readAloudTts(readAloud, { db, deviceData }) {
+  return {
+    async state() {
+      const s = readAloud.state()
+      if (!s.active) return { live: false, playing: false, rate: s.rate, snapshot: null }
+      const chapters = s.chapters || []
+      const current = s.currentChapterIndex >= 0 ? chapters[s.currentChapterIndex] : null
+      return {
+        live: !s.restored, // a restored session (after a core restart, or the app closed) is paused until it is resumed
+        playing: !!s.playing,
+        rate: s.rate,
+        snapshot: {
+          title: s.title || '',
+          chapter: current ? current.title : '',
+          chapterNumber: current ? s.currentChapterIndex + 1 : 0,
+          chapterCount: chapters.length,
+          progress: s.percent ?? 0,
+          updatedAt: s.updatedAt || 0,
+          chapterStart: s.chapterStart || 0,
+          chapterEnd: s.chapterEnd || 0,
+          session: JSON.stringify({ libraryItemId: s.libraryItemId, localLibraryItemId: s.localLibraryItemId })
+        }
+      }
+    },
+    playPause: () => readAloud.playPause(),
+    pause: () => readAloud.pause(),
+    /** The watch skips paragraphs, as the native primitive does (TtsPrimitives.skip) */
+    skip: (forward) => readAloud.skip('paragraph', forward ? 1 : -1),
+    setRate: (rate) => readAloud.setRate(rate),
+    resume: () => readAloud.resume({}),
+    /**
+     * Reads a book that was never read aloud, or carries on from `cfi` (the place the hub found). Newer wins: when the core's own
+     * session of this book was changed after that place, its place is used instead.
+     */
+    async startNew({ libraryItemId, localLibraryItemId, title, cfi, lastUpdate }) {
+      const own = readAloud.state()
+      const sameBook = (!!localLibraryItemId && own.localLibraryItemId === localLibraryItemId) || (!!libraryItemId && own.serverLibraryItemId === libraryItemId)
+      const ownIsNewer = !!own.active && sameBook && !!own.cfi && (own.updatedAt || 0) > (lastUpdate || 0)
+      const config = pickServerConfig(await deviceData(), null)
+      return readAloud.startFresh({
+        localLibraryItemId: localLibraryItemId || null,
+        libraryItemId: libraryItemId || null,
+        serverConnectionConfigId: config ? config.id : null,
+        title: title || '',
+        cfi: ownIsNewer ? own.cfi : cfi || null,
+        keepProgress: true
+      })
+    },
+    /** local.ebookProgress from the core's copy of the download's progress (the same row the native primitive reads) */
+    async localProgress(id) {
+      const row = await db.store.get(rules.COLLECTIONS.localMediaProgress, rules.localMediaProgressId(id, null))
+      if (!row) return null
+      return { ebookLocation: row.ebookLocation || '', ebookProgress: row.ebookProgress || 0, lastUpdate: row.lastUpdate || 0 }
+    }
+  }
+}
+
+export function pebbleModule(bridge, { api, server, db, readAloud = null, log = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const player = (method, args = {}) => bridge.call('player', method, args)
   const pebble = (method, args = {}) => bridge.call('pebble', method, args)
   const deviceData = () => db.methods.getDeviceData({})
+  const ttsCore = readAloud ? readAloudTts(readAloud, { db, deviceData }) : null
+  /** coreRead on: the core owns read-aloud, so the watch's read-aloud primitives are the core's; off, the native ones (unchanged) */
+  const coreOwnsReadAloud = async () => !!readAloud && (await readAloud.ready(), (await readAloud.enabled()) === true)
+  const viaCore = (coreFn, nativeFn) => async (...args) => ((await coreOwnsReadAloud()) ? coreFn(...args) : nativeFn(...args))
   const localItemOf = async (id) => {
     if (!id) return null
     const item = await db.methods.getLocalLibraryItem({ id })
@@ -189,13 +255,13 @@ export function pebbleModule(bridge, { api, server, db, log = () => {}, now = ()
       }
     },
     tts: {
-      state: () => pebble('tts.state'),
-      playPause: () => pebble('tts.playPause'),
-      pause: () => pebble('tts.pause'),
-      skip: (forward) => pebble('tts.skip', { forward }),
-      setRate: (rate) => pebble('tts.setRate', { rate }),
-      resume: (session) => pebble('tts.resume', { session }),
-      startNew: (args) => pebble('tts.startNew', args)
+      state: viaCore(() => ttsCore.state(), () => pebble('tts.state')),
+      playPause: viaCore(() => ttsCore.playPause(), () => pebble('tts.playPause')),
+      pause: viaCore(() => ttsCore.pause(), () => pebble('tts.pause')),
+      skip: viaCore((forward) => ttsCore.skip(forward), (forward) => pebble('tts.skip', { forward })),
+      setRate: viaCore((rate) => ttsCore.setRate(rate), (rate) => pebble('tts.setRate', { rate })),
+      resume: viaCore((session) => ttsCore.resume(session), (session) => pebble('tts.resume', { session })),
+      startNew: viaCore((args) => ttsCore.startNew(args), (args) => pebble('tts.startNew', args))
     },
     device: {
       volume: () => pebble('device.volume'),
@@ -218,7 +284,7 @@ export function pebbleModule(bridge, { api, server, db, log = () => {}, now = ()
     },
     local: {
       books: () => pebble('local.books'),
-      ebookProgress: (id) => pebble('local.ebookProgress', { id })
+      ebookProgress: viaCore((id) => ttsCore.localProgress(id), (id) => pebble('local.ebookProgress', { id }))
     },
     pebble: { send: (items) => pebble('pebble.send', { items }) }
   }

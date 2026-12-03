@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.audiobookshelf.app.tts.ReadAloudSentence
 import com.audiobookshelf.app.tts.TtsService
@@ -16,6 +17,7 @@ import org.json.JSONObject
  */
 class ReadAloudConnector(private val context: Context) : Connector {
   private val main = Handler(Looper.getMainLooper())
+  private val tag = "ReadAloudConnector"
 
   override fun call(method: String, args: JSONObject, reply: (Boolean, String) -> Unit) {
     if (!CoreSwitch.coreRead) {
@@ -30,9 +32,11 @@ class ReadAloudConnector(private val context: Context) : Connector {
         val rate = args.optDouble("rate", 1.0).toFloat()
         val voiceId = optStringOrNull(args, "voiceId")
         val lang = optStringOrNull(args, "lang")
-        // The notification's title, author and cover come on every restart (the contract); the service shows them
-        main.post { startService(args) }
-        withService(reply, 0) { it.readAloudRestart(rate, voiceId, lang, sentences, startId, done) }
+        main.post {
+          // The notification's title, author and cover come on every restart (the contract); the service shows them
+          if (!startService(args)) return@post reply(false, START_REFUSED)
+          withService(reply, 0) { it.readAloudRestart(rate, voiceId, lang, sentences, startId, done) }
+        }
       }
       "speak" -> {
         val sentences = sentencesOf(args)
@@ -66,13 +70,21 @@ class ReadAloudConnector(private val context: Context) : Connector {
     }
   }
 
-  private fun startService(args: JSONObject) {
+  /**
+   * False when Android refuses the foreground service: Android 12+ does not let a background app start one (a watch started the
+   * core with the app closed, see AGENTS.md). The restart is then answered with an error and nothing crashes.
+   */
+  private fun startService(args: JSONObject): Boolean = try {
     ContextCompat.startForegroundService(context, Intent(context, TtsService::class.java).apply {
       action = TtsService.ACTION_START
       putExtra(TtsService.EXTRA_TITLE, args.optString("title", ""))
       putExtra(TtsService.EXTRA_AUTHOR, args.optString("author", ""))
       putExtra(TtsService.EXTRA_COVER_URI, args.optString("coverUri", ""))
     })
+    true
+  } catch (e: Exception) {
+    Log.e(tag, "The read-aloud service could not be started", e)
+    false
   }
 
   /** Runs [block] on the service once it exists (it is created asynchronously), then answers */
@@ -111,6 +123,9 @@ class ReadAloudConnector(private val context: Context) : Connector {
     }
   }
 }
+
+/** The restart's answer when the service cannot start in the background (the core logs it; the watch shows the start as failed) */
+const val START_REFUSED = "read-aloud could not start in the background: open Audiobookshelf on the phone"
 
 /**
  * The events the queue reports up (connector `readAloud`). CoreHost stamps each with the time it happened and keeps their order.

@@ -3,9 +3,10 @@
  * The core decides the session, the sentence list, the cursor, the position, the percent, the speed, the chapters, the seeks, the
  * history and what is saved.
  *
- * NOT YET USED BY NATIVE. The switch `system.flags` {coreRead} (default OFF) turns the module on; with it off every
- * method answers {off: true}, nothing is sent to native and nothing is saved. Today's read-aloud (utils/tts/ttsSession.js and
- * TtsController.kt) is untouched.
+ * The switch `system.flags` {coreRead} (default OFF) turns the module on; with it off every method answers {off: true}, nothing is
+ * sent to native and nothing is saved. Today's read-aloud (utils/tts/ttsSession.js and TtsController.kt) is untouched. With it on, the
+ * Pebble watch's read-aloud primitives are this module too (modules/pebble.js readAloudTts: the snapshot, play/pause, skips, speed,
+ * start and resume), so the watch never reaches the native snapshot or a hidden page for read-aloud.
  *
  * NATIVE CONTRACT (new; native does not implement it yet). The connector is `readAloud`, not `tts`: `tts` is the live connector
  * of today's read-aloud (TtsConnector.kt: pause for the sleep timer; events tts/sentenceDone, which ttsProgress.js and ttsSleep
@@ -283,6 +284,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   async function changed(at) {
     if (!S) return
     S.dirty = true
+    S.updatedAt = at
     await flush(at)
   }
 
@@ -290,6 +292,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   async function saveNow(at) {
     if (!S) return
     S.dirty = true
+    S.updatedAt = at
     await flush(at, { force: true })
   }
 
@@ -546,6 +549,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       preview: null,
       positionDirty: false,
       dirty: false,
+      updatedAt: 0, // when the core last changed the session (ms): the watch compares it with the audiobook's
       ...extra
     }
   }
@@ -956,6 +960,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       active: true,
       restored: !S.started,
       playing: S.playing,
+      updatedAt: S.updatedAt || 0,
       libraryItemId: S.serverLibraryItemId || S.localLibraryItemId,
       localLibraryItemId: S.localLibraryItemId,
       serverLibraryItemId: S.serverLibraryItemId,
@@ -1167,7 +1172,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!(savedRate && savedRate.rate > 0) && rec.rate > 0) rate = rec.rate
     S = newSession(
       { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', voiceId: rec.voiceId || null, lang: rec.lang || null },
-      { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false }
+      { cfi: rec.cfi, spine: rec.spine || 0, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0 }
     )
     return stateOf()
   }
@@ -1208,6 +1213,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     resume: (req) => run(() => resumeSession(req || {})),
     pause: () => run(pause),
     play: () => run(play),
+    /** Plays when paused, pauses when playing (the watch's play/pause key). A restored session opens its book */
+    playPause: () => run(() => (S && S.playing ? pause() : playOrResume())),
     stop: () => run(stop),
     setRate: (r) => run(() => setRate(r)),
     /** The paused session's sentences around the cursor, and its chapters (opens the book, sends nothing) */
@@ -1224,6 +1231,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     armChapter: (untilSpine) => armChapter(untilSpine),
     /** True while a session runs in this core (tts.js sends its pause through here instead of the old native connector) */
     active: () => !!S && S.started === true,
+    /** The switch (coreRead), read once by start(): resolves to true when the core owns read-aloud */
+    enabled: () => gate,
     /** For the UI and the tests (no gate: the state as it is in this core) */
     state: () => stateOf()
   }

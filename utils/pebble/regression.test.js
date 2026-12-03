@@ -2,10 +2,8 @@
  * Regression tests for the watch hub (utils/pebble/hub.js) that need a fuller native stub than hub.test.js.
  * Run with the rest of the core tests: npm run test:core (this file is in utils/pebble).
  *
- * KNOWN FAILING (reported, not fixed here): a downloaded EPUB started from the watch uses only the local place, even when the
- * server's place is newer. Source: audiobookshelf-core-refactor and epub-tts todos, 2026-11-19 ("Make a downloaded book start
- * read aloud from the newer of the local and the server place (hub.js ebookPlace uses only the local one)"). The audiobook start
- * already takes the newer server progress (commit 341dc0fc), so the ebook start is the gap.
+ * A downloaded EPUB started from the watch takes the newer of its local place and the server's (todo 2026-11-19: hub.js ebookPlace
+ * used only the local one). The audiobook start already takes the newer server progress (commit 341dc0fc).
  */
 import assert from 'node:assert'
 import { createHub } from './hub'
@@ -13,17 +11,6 @@ import { CMD, KEY, LEVEL } from './protocol'
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])
-/** An expected failure: passes while the bug is there, and fails once the bug is fixed so the test is moved to `test`. */
-const knownFailing = (name, reason, fn) => tests.push([name, async () => {
-  let failure = null
-  try {
-    await fn()
-  } catch (error) {
-    failure = error
-  }
-  if (!failure) throw new Error(`known failing case now passes (${reason}): move it to test()`)
-  console.log(`      KNOWN FAILING: ${reason}: ${failure.message.split('\n')[0]}`)
-}])
 
 /** A downloaded EPUB ("Book B") with a local place at 10 % and a server place at 40 %. */
 function downloadedEbookNative({ localUpdate, serverUpdate }) {
@@ -70,14 +57,11 @@ test('control: a downloaded ebook starts at its local place when that is the new
   assert.strictEqual(start.localLibraryItemId, 'local_b')
 })
 
-knownFailing(
-  'a downloaded ebook starts at the server place when the server place is newer',
-  'the local place is used even when the server is newer (todo 2026-11-19)',
-  async () => {
-    const start = await startDownloadedEbook({ localUpdate: 100, serverUpdate: 200 })
-    assert.strictEqual(start.cfi, 'epubcfi(/6/40)', 'expected the newer server place')
-  }
-)
+test('a downloaded ebook starts at the server place when the server place is newer', async () => {
+  const start = await startDownloadedEbook({ localUpdate: 100, serverUpdate: 200 })
+  assert.strictEqual(start.cfi, 'epubcfi(/6/40)')
+  assert.strictEqual(start.localLibraryItemId, 'local_b')
+})
 
 // The watch has no chapter skip (Pebble decision, dropped from the watch 2026-11-19): its skip is the app's own skip amount.
 test('the watch has no chapter skip: skip forward and back are the audiobook jump, never a chapter command', async () => {

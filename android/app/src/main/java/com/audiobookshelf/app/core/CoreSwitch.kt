@@ -123,6 +123,12 @@ object CoreSwitch {
     android.util.Log.i("CoreSwitch", "switches (defaults v$DEFAULTS_VERSION, dropped ${stale.sorted()}): $v")
   }
 
+  /**
+   * The Pebble watch's logic runs in the core (CorePebble, through the readAloud-aware pebble module) when corePebble is on, and
+   * also when coreRead is on: the watch's read-aloud is then the core's session, so nothing is answered by the hidden page (PebbleHost).
+   */
+  fun pebbleRunsInCore(corePebble: Boolean, coreRead: Boolean): Boolean = corePebble || coreRead
+
   fun writeTts(context: Context, on: Boolean) = put(context, TTS_KEY, on)
 
   fun writeCast(context: Context, on: Boolean) = put(context, CAST_KEY, on)

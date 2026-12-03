@@ -90,8 +90,42 @@ function world(over = {}) {
     }
   }
   const sleeps = []
-  const mod = pebbleModule(bridge, { api, server, db, sleep: async (ms) => sleeps.push(ms), log: (m) => logs.push(m) })
+  const mod = pebbleModule(bridge, { api, server, db, readAloud: over.readAloud || null, sleep: async (ms) => sleeps.push(ms), log: (m) => logs.push(m) })
   return { w, bridge, mod, sleeps, logs, has: (s) => w.calls.some((c) => c.startsWith(s)) }
+}
+
+/** The core's read-aloud module as the watch's primitives see it: its state, and what they were asked to do */
+function fakeReadAloud({ on = true, state = {} } = {}) {
+  const ra = {
+    calls: [],
+    skips: [],
+    starts: [],
+    s: { active: false, restored: false, playing: false, rate: 1, chapters: [], currentChapterIndex: -1, percent: null, updatedAt: 0, title: '', cfi: null, libraryItemId: null, localLibraryItemId: null, serverLibraryItemId: null, chapterStart: 0, chapterEnd: 0, ...state },
+    enabled: async () => on,
+    ready: async () => {},
+    state: () => ra.s
+  }
+  const rec = (name, fn) => async (...args) => {
+    ra.calls.push(name + (args.length ? ' ' + JSON.stringify(args[0]) : ''))
+    return fn ? fn(...args) : {}
+  }
+  ra.playPause = rec('playPause')
+  ra.pause = rec('pause')
+  ra.resume = async () => {
+    ra.calls.push('resume')
+    ra.s.playing = true // the core plays after a resume: the hub's wait ends at once
+  }
+  ra.skip = async (by, count) => {
+    ra.calls.push('skip ' + JSON.stringify(by))
+    ra.skips.push([by, count])
+  }
+  ra.setRate = rec('setRate', (r) => { ra.s.rate = r })
+  ra.startFresh = async (req) => {
+    ra.starts.push(req)
+    ra.s = { ...ra.s, active: true, restored: false, playing: true }
+    return {}
+  }
+  return ra
 }
 
 const lastBook = { displayTitle: 'Last', libraryItemId: 'li1', episodeId: null, serverConnectionConfigId: 'c1', localLibraryItem: null, localEpisodeId: null, currentTime: 10, updatedAt: 500 }
@@ -307,6 +341,101 @@ const tests = {
     const { mod } = world()
     assert.equal(await mod.run('closed'), null)
     await assert.rejects(mod.run('deleteEverything'), /unknown pebble method/)
+  },
+
+  // ---- coreRead: the watch's read-aloud is the core's session (switch on), the native primitives otherwise ----
+  'coreRead off: the watch read-aloud primitives are the native ones, readAloud is not touched': async () => {
+    const ra = fakeReadAloud({ on: false })
+    const { mod, has } = world({ readAloud: ra })
+    const { mod: noCore, has: hasNoCore } = world()
+    await mod.native.tts.state()
+    await mod.native.tts.setRate(1.3)
+    assert.ok(has('pebble.tts.state'))
+    assert.ok(has('pebble.tts.setRate'))
+    assert.deepEqual(ra.calls, [])
+    await noCore.native.tts.pause()
+    assert.ok(hasNoCore('pebble.tts.pause'))
+  },
+
+  'coreRead on: the snapshot is the core session (no native snapshot, no hidden page)': async () => {
+    const ra = fakeReadAloud({ state: { active: true, restored: true, playing: false, rate: 1.4, title: 'Dune', percent: 42.5, updatedAt: 777, chapterStart: 40, chapterEnd: 50, chapters: [{ id: 1, title: 'Intro', spine: 0 }, { id: 2, title: 'Two', spine: 3 }], currentChapterIndex: 1, localLibraryItemId: 'd1', serverLibraryItemId: null, libraryItemId: null } })
+    const { mod, has } = world({ readAloud: ra })
+    const s = await mod.native.tts.state()
+    assert.equal(s.live, false)
+    assert.equal(s.playing, false)
+    assert.equal(s.rate, 1.4)
+    assert.deepEqual(s.snapshot, { title: 'Dune', chapter: 'Two', chapterNumber: 2, chapterCount: 2, progress: 42.5, updatedAt: 777, chapterStart: 40, chapterEnd: 50, session: JSON.stringify({ libraryItemId: null, localLibraryItemId: 'd1' }) })
+    assert.ok(!has('pebble.tts'))
+    // Nothing read yet: no snapshot, so the watch starts nothing from it
+    ra.s.active = false
+    assert.deepEqual(await mod.native.tts.state(), { live: false, playing: false, rate: 1.4, snapshot: null })
+  },
+
+  'coreRead on: a command waits for the core to be ready (queued, not dropped)': async () => {
+    const ra = fakeReadAloud({ state: { active: false, rate: 1 } })
+    let open
+    ra.ready = () => new Promise((resolve) => { open = resolve })
+    const { mod } = world({ readAloud: ra })
+    let answered = false
+    const p = mod.native.tts.state().then((s) => { answered = true; return s })
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+    assert.equal(answered, false)
+    open()
+    assert.equal((await p).snapshot, null)
+  },
+
+  'coreRead on: the watch play/pause, pause, skip, speed and resume go to the core session': async () => {
+    const ra = fakeReadAloud({ state: { active: true, restored: false, playing: true, rate: 1, title: 'A', chapters: [], currentChapterIndex: -1 } })
+    const { mod, has } = world({ readAloud: ra })
+    await mod.native.tts.playPause()
+    await mod.native.tts.pause()
+    await mod.native.tts.skip(true)
+    await mod.native.tts.skip(false)
+    await mod.native.tts.setRate(1.2)
+    await mod.native.tts.resume({ ignored: true })
+    assert.deepEqual(ra.calls, ['playPause', 'pause', 'skip "paragraph"', 'skip "paragraph"', 'setRate 1.2', 'resume'])
+    assert.ok(!has('pebble.tts'))
+    assert.deepEqual(ra.skips, [[ 'paragraph', 1 ], [ 'paragraph', -1 ]])
+  },
+
+  'coreRead on: starting a downloaded EPUB from the watch opens it in the core at the place the hub found': async () => {
+    const ra = fakeReadAloud({ state: { active: false, rate: 1 } })
+    const { mod } = world({ readAloud: ra })
+    await mod.native.tts.startNew({ libraryItemId: 'li1', localLibraryItemId: 'd1', title: 'Book', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 100 })
+    assert.deepEqual(ra.starts, [{ localLibraryItemId: 'd1', libraryItemId: 'li1', serverConnectionConfigId: 'c1', title: 'Book', cfi: 'epubcfi(/6/4)', keepProgress: true }])
+  },
+
+  'coreRead on: newer wins on the watch start: the core place of the same book is used when it was saved after the server place': async () => {
+    const newer = fakeReadAloud({ state: { active: true, restored: true, cfi: 'epubcfi(/6/90)', updatedAt: 500, localLibraryItemId: 'd1', libraryItemId: null, serverLibraryItemId: null } })
+    const older = fakeReadAloud({ state: { active: true, restored: true, cfi: 'epubcfi(/6/90)', updatedAt: 50, localLibraryItemId: 'd1', libraryItemId: null, serverLibraryItemId: null } })
+    const other = fakeReadAloud({ state: { active: true, restored: true, cfi: 'epubcfi(/6/90)', updatedAt: 500, localLibraryItemId: 'd2', libraryItemId: null, serverLibraryItemId: null } })
+    const args = { libraryItemId: 'li1', localLibraryItemId: 'd1', title: 'Book', cfi: 'epubcfi(/6/4)', lastUpdate: 100 }
+    for (const [ra, cfi] of [[newer, 'epubcfi(/6/90)'], [older, 'epubcfi(/6/4)'], [other, 'epubcfi(/6/4)']]) {
+      const { mod } = world({ readAloud: ra })
+      await mod.native.tts.startNew(args)
+      assert.equal(ra.starts[0].cfi, cfi)
+    }
+    // Server-only book (no download): the same book by its server id
+    const server = fakeReadAloud({ state: { active: true, restored: true, cfi: 'epubcfi(/6/70)', updatedAt: 900, localLibraryItemId: null, libraryItemId: null, serverLibraryItemId: 'li9' } })
+    const { mod: m2 } = world({ readAloud: server })
+    await m2.native.tts.startNew({ libraryItemId: 'li9', localLibraryItemId: null, title: 'S', cfi: '', lastUpdate: 0 })
+    assert.deepEqual([server.starts[0].cfi, server.starts[0].serverConnectionConfigId], ['epubcfi(/6/70)', 'c1'])
+  },
+
+  'coreRead on: the local progress for the hub comes from the core copy of the download, with its last update': async () => {
+    const ra = fakeReadAloud({ state: { active: false } })
+    const { mod, w } = linked({ readAloud: ra, progress: { d1: { id: 'd1', ebookLocation: 'epubcfi(/6/8)', ebookProgress: 0.3, lastUpdate: 321 } } })
+    assert.deepEqual(await mod.native.local.ebookProgress('d1'), { ebookLocation: 'epubcfi(/6/8)', ebookProgress: 0.3, lastUpdate: 321 })
+    assert.deepEqual(await mod.native.local.ebookProgress('nope'), null)
+    assert.ok(!w.calls.some((c) => c.startsWith('pebble.local')))
+  },
+
+  'coreRead on: the hub drives the watch from the core: a paused restored book resumes in the core, nothing hidden': async () => {
+    const ra = fakeReadAloud({ state: { active: true, restored: true, playing: false, rate: 1, title: 'Dune', percent: 10, updatedAt: 900, chapters: [], currentChapterIndex: -1, localLibraryItemId: 'd1' } })
+    const { mod, w } = world({ readAloud: ra, state: { live: false, loaded: false, idle: false, session: null } })
+    await mod.run('handle', [{ 0: 1 }]) // CMD.PLAY_PAUSE
+    assert.ok(ra.calls.includes('resume'))
+    assert.ok(!w.calls.some((c) => c.startsWith('pebble.tts')))
   }
 }
 

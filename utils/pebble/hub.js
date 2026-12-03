@@ -21,7 +21,7 @@
  *   tts.skip(forward)
  *   tts.setRate(rate)        the one place the reading speed changes: saves it, applies it and tells the app's screen
  *   tts.resume(session)      opens a saved read-aloud session without the app's screen and carries on
- *   tts.startNew({ libraryItemId, localLibraryItemId, title, cfi, progress })   reads a book that was never read aloud
+ *   tts.startNew({ libraryItemId, localLibraryItemId, title, cfi, progress, lastUpdate })   reads a book that was never read aloud
  *   device.volume()          -> step
  *   device.adjustVolume(direction)   +1 or -1
  *   api.get(path)            -> { ok, json }   a request to the signed-in server
@@ -356,10 +356,20 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
     return loadingStatus(book.title, KIND.AUDIO, Math.round((await native.audio.state()).speed * 100))
   }
 
-  /** From where the server (or the download) has the reader, or the start */
+  /**
+   * From where the reader is: the newer of the download's place and the server's (a download that is linked to the server asks it
+   * too, as the audiobook start does). A server place that cannot be read is not a reason to start from the top: the download's
+   * place is used, or, for a server book, the start is refused (see startEpub).
+   */
   async function ebookPlace(book) {
-    if (book.localLibraryItemId) return (await native.local.ebookProgress(book.localLibraryItemId)) || {}
+    const local = book.localLibraryItemId ? (await native.local.ebookProgress(book.localLibraryItemId)) || {} : null
+    if (local && !book.libraryItemId) return local
     const response = await native.api.get(`/api/me/progress/${book.libraryItemId}`)
+    if (local) {
+      // The download's place is known: the server's place wins only when it is newer (a failed or missing server answer keeps the download's)
+      if (!response.ok || !response.json || !response.json.ebookLocation) return local
+      return (response.json.lastUpdate || 0) > (local.lastUpdate || 0) ? response.json : local
+    }
     if (response.ok) return response.json || {}
     // 404: the server has no place for this book yet, so the start is right. Any other failure (offline, signed out, a server error) means
     // the place is not known: reading from the start would be saved over the real one when it stops
@@ -376,7 +386,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now() } = {
       localLibraryItemId: book.localLibraryItemId,
       title: book.title,
       cfi,
-      progress: (place.ebookProgress || 0) * 100
+      progress: (place.ebookProgress || 0) * 100,
+      lastUpdate: place.lastUpdate || 0 // when that place was saved: the core keeps its own place when it is newer
     })
     return loadingStatus(book.title, KIND.EPUB, Math.round((await native.tts.state()).rate * 100))
   }
