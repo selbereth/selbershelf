@@ -20,6 +20,7 @@ import { ttsModule } from './modules/tts'
 import { ttsProgressModule } from './modules/ttsProgress'
 import { castModule } from './modules/cast'
 import { oldDataModule } from './modules/oldData'
+import { readAloudModule } from './modules/readAloud'
 
 /**
  * `loadEbook()` gives the EPUB factory (modules/ebookSentences.js). The Android page loads it as a separate bundle the first
@@ -97,8 +98,16 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     async *sentences(args, opts) {
       const { sentences } = await ebookFor()
       yield* sentences(args, opts)
+    },
+    /** A book kept open for a read-aloud session (readAloud.js): {sentences, spineOf, percentOf, close} */
+    async open(args, opts) {
+      const { open } = await ebookFor()
+      return open(args, opts)
     }
   }
+  // Read-aloud owned by the core (slice S3a): reads the switch coreRead (default off). Nothing runs until it is on
+  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log })
+  readAloud.start()
 
   // The UI says hello when it opens; the core answers and also sends an event, so both directions can be seen
   bridge.serve('core', 'hello', () => {
@@ -106,5 +115,5 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     return { ok: true }
   })
 
-  return { bridge, emitToUi, db, api, sync, progress, server, tick, saver, sleep, tts, ttsProgress, pebble, player, ebook }
+  return { bridge, emitToUi, db, api, sync, progress, server, tick, saver, sleep, tts, ttsProgress, pebble, player, ebook, readAloud }
 }

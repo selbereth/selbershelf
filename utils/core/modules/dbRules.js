@@ -12,6 +12,7 @@ export const COLLECTIONS = {
   mediaItemHistory: 'mediaItemHistory',
   playbackSession: 'playbackSession',
   openSession: 'openSession', // the core's own record of the open session (saver.js), not read by Kotlin
+  readAloud: 'readAloud', // the core's record of the read-aloud session (readAloud.js), not read by Kotlin
   log: 'log',
   downloadItems: 'downloadItems' // Android's live download queue: Kotlin DownloadItemManager writes it, downloads.js checks it
 }

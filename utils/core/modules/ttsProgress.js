@@ -16,6 +16,41 @@ import * as rules from './dbRules'
 export const SNAPSHOT_MS = 2000 // the screen persists every PERSIST_INTERVAL (ttsSession.js)
 export const PROGRESS_MS = 15000 // the screen's SAVE_PROGRESS_INTERVAL (ttsSession.js)
 
+/**
+ * The position save the new read-aloud path uses (readAloud.js), with the same two writers as above: the device's ebook progress
+ * (db.updateLocalEbookProgress) and the server's (progress.updateMedia). Newer-wins: when the device already has a progress newer
+ * than `at` (the time of the sentence), nothing is written, so an older position never moves a newer one back. The server gets
+ * `lastUpdate` with the payload, as sync.js sends it. `ebookFraction` null = the locations are not known: the saved fraction stays.
+ * A server that refuses or cannot be reached is logged; the device copy is already written.
+ */
+export async function writeReadingPosition({ db, progress, log = () => {} }, { localLibraryItemId = null, serverLibraryItemId = null, serverConnectionConfigId = null, ebookLocation, ebookFraction = null, at }) {
+  let wroteLocal = false
+  if (localLibraryItemId) {
+    const id = rules.localMediaProgressId(localLibraryItemId, null)
+    const row = await db.serial(() => db.store.get(rules.COLLECTIONS.localMediaProgress, id))
+    if (row && typeof row.lastUpdate === 'number' && row.lastUpdate > at) {
+      log(`readAloud: the saved progress is newer (${row.lastUpdate} > ${at}), not moved back`)
+      return { skipped: true, local: false, server: false }
+    }
+    const kept = row && typeof row.ebookProgress === 'number' ? row.ebookProgress : 0
+    await db.serial(() => db.methods.updateLocalEbookProgress({ localLibraryItemId, ebookLocation, ebookProgress: ebookFraction ?? kept }))
+    wroteLocal = true
+  }
+  let wroteServer = false
+  if (serverLibraryItemId) {
+    const updatePayload = { ebookLocation, lastUpdate: at }
+    if (ebookFraction !== null && ebookFraction !== undefined) updatePayload.ebookProgress = ebookFraction
+    try {
+      const r = await progress.updateMedia({ libraryItemId: serverLibraryItemId, serverConnectionConfigId, updatePayload })
+      if (r && r.error) log('readAloud: server progress not saved: ' + r.error)
+      else wroteServer = true
+    } catch (e) {
+      log('readAloud: server progress not saved: ' + (e && e.message))
+    }
+  }
+  return { skipped: false, local: wroteLocal, server: wroteServer }
+}
+
 export function ttsProgressModule(bridge, { progress, db, now = () => Date.now(), log = () => {} }) {
   let lastSnapshotAt = -Infinity
   let lastProgressAt = -Infinity
