@@ -120,7 +120,7 @@ export function ebookSentencesModule(bridge, { api }) {
       chapters: () => chaptersOf(book),
       sentences: (opts = {}) => sentenceStream(book, { ...opts, compareCfi }),
       /** Blocks of sentences before a place, last section first (ttsSentences.js earlierSections) */
-      earlier: (opts = {}) => earlierSections(book, { ...opts, compareCfi, historyCfis: new Set() }),
+      earlier: (opts = {}) => earlierSections(book, { ...opts, compareCfi, historyCfis: opts.historyCfis || new Set() }),
       close: () => {
         try {
           book.destroy?.()

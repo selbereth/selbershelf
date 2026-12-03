@@ -16,7 +16,8 @@
     "test:core": "node utils/core/run-tests.mjs",
     "test:js": "node utils/run-js-tests.mjs",
     "test:golden": "node utils/tts/golden/run-golden.mjs",
-    "build:core-ios": "mkdir -p dist/core-ios && esbuild utils/core/entry.js --bundle --minify --target=safari15 --outfile=dist/core-ios/bundle.js",
+    "test:golden-ios": "node utils/tts/golden/run-golden-ios.mjs && node utils/tts/golden/run-golden-ios.mjs --jsc",
+    "build:core-ios": "mkdir -p dist/core-ios && esbuild utils/core/entry.js --bundle --minify --target=safari15 --outfile=dist/core-ios/bundle.js && esbuild utils/core/ebookEntryIos.js --bundle --minify --target=safari15 --define:process.env.NODE_ENV='\"production\"' --outfile=dist/core-ios/ebook-bundle.js",
     "build:pebble-hub": "esbuild utils/pebble/entry.js --bundle --minify --target=chrome100 --outfile=android/app/src/main/assets/pebble-hub/bundle.js && cp utils/pebble/index.html android/app/src/main/assets/pebble-hub/index.html",
     "build:tts-headless": "esbuild utils/tts/headless/entry.js --bundle --minify --target=chrome100 --define:process.env.NODE_ENV='\"production\"' --alias:@/plugins/capacitor=./utils/tts/headless/capacitor-shim.js --alias:@=. --outfile=android/app/src/main/assets/tts-headless/bundle.js && cp utils/tts/headless/index.html android/app/src/main/assets/tts-headless/index.html",
     "postinstall": "patch-package"
@@ -55,6 +56,7 @@
     "@capacitor/cli": "^6.0.0",
     "autoprefixer": "^10.4.17",
     "esbuild": "^0.24.2",
+    "linkedom": "^0.18.15",
     "patch-package": "^8.0.1",
     "postcss": "^8.4.33",
     "tailwindcss": "^3.4.1"

@@ -47,6 +47,7 @@
 		9C52DA794766883F4AA5F58F /* Pods_AudiobookshelfUnitTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 84AE7BD0B9953B326B11BD7A /* Pods_AudiobookshelfUnitTests.framework */; };
 		A1B2C3D42F00000100TTS001 /* AbsTts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F00000200TTS002 /* AbsTts.swift */; };
 		A8E8871BA75220458F74854B /* ApiClientRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10E7CBCE18B9BB8BE32959EB /* ApiClientRefreshTests.swift */; };
+		EB0E0B00C0DE000000000002 /* EbookCoreBundleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB0E0B00C0DE000000000001 /* EbookCoreBundleTests.swift */; };
 		E9D5504628AC1A3900C746DD /* LibraryItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9D5504528AC1A3900C746DD /* LibraryItem.swift */; };
 		E9D5504828AC1A7A00C746DD /* MediaType.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9D5504728AC1A7A00C746DD /* MediaType.swift */; };
 		E9D5504A28AC1AA600C746DD /* Metadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9D5504928AC1AA600C746DD /* Metadata.swift */; };
@@ -92,6 +93,7 @@
 /* Begin PBXFileReference section */
 		0F3B6387D0FDAE54C54B835E /* Pods-AudiobookshelfUnitTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AudiobookshelfUnitTests.release.xcconfig"; path = "Target Support Files/Pods-AudiobookshelfUnitTests/Pods-AudiobookshelfUnitTests.release.xcconfig"; sourceTree = "<group>"; };
 		10E7CBCE18B9BB8BE32959EB /* ApiClientRefreshTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ApiClientRefreshTests.swift; sourceTree = "<group>"; };
+		EB0E0B00C0DE000000000001 /* EbookCoreBundleTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EbookCoreBundleTests.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		3A200C1427D64D7E00CBF02E /* AudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayer.swift; sourceTree = "<group>"; };
 		3A90295E280968E700E1D427 /* PlaybackReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackReport.swift; sourceTree = "<group>"; };
@@ -194,6 +196,7 @@
 			isa = PBXGroup;
 			children = (
 				10E7CBCE18B9BB8BE32959EB /* ApiClientRefreshTests.swift */,
+				EB0E0B00C0DE000000000001 /* EbookCoreBundleTests.swift */,
 			);
 			name = util;
 			path = util;
@@ -668,6 +671,7 @@
 				E9E8814D28DA6B9000D750C1 /* AppPlayerReportTests.swift in Sources */,
 				E9E8814F28DA6B9000D750C1 /* FilesConnectorTests.swift in Sources */,
 				A8E8871BA75220458F74854B /* ApiClientRefreshTests.swift in Sources */,
+				EB0E0B00C0DE000000000002 /* EbookCoreBundleTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

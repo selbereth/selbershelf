@@ -22,7 +22,8 @@ function epubTypes(el) {
 function isSkippedElement(el, options) {
   const tag = el.localName?.toLowerCase()
   if (SKIP_TAGS.has(tag)) return true
-  if (el.hidden || el.getAttribute?.('aria-hidden') === 'true') return true
+  // hasAttribute: linkedom (iOS) has no el.hidden on XHTML elements; in a browser the two are the same
+  if (el.hidden || el.hasAttribute?.('hidden') || el.getAttribute?.('aria-hidden') === 'true') return true
   const style = el.getAttribute?.('style') || ''
   if (/display\s*:\s*none/i.test(style)) return true
   const types = epubTypes(el)
