@@ -67,7 +67,7 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
   override fun onPause() {
     Log.d(tag, "ON PAUSE MEDIA SESSION COMPAT")
     val tts = com.audiobookshelf.app.tts.TtsService.instance
-    if (tts != null) return tts.controller.pause()
+    if (readAloudKey(KeyEvent.KEYCODE_MEDIA_PAUSE)) return
     playerNotificationService.pause()
   }
 

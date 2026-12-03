@@ -88,7 +88,7 @@ object CoreHost {
 
   private fun playbackOrReadAloudActive(): Boolean =
     runCatching { PlayerConnector.service?.currentPlayer?.isPlaying == true }.getOrDefault(false) ||
-      runCatching { TtsService.instance?.controller?.playing == true }.getOrDefault(false)
+      runCatching { TtsService.instance?.isSpeaking() == true }.getOrDefault(false)
 
   /** The application context the core was started with (null before the first start) */
   fun appContext(): Context? = app
@@ -123,6 +123,7 @@ object CoreHost {
     register("system", SystemConnector(context))
     register("player", PlayerConnector)
     register("tts", TtsConnector())
+    register("readAloud", ReadAloudConnector(context))
     register("pebble", PebbleConnector(context))
     SystemConnector.watchNetwork(context)
     register("ui", UiConnector())

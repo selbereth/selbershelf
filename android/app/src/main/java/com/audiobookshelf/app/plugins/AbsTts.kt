@@ -80,10 +80,12 @@ class AbsTts : Plugin() {
     )
   }
 
-  private val svc get() = TtsService.instance
+  /** coreRead on: the core owns read-aloud, so the Kotlin path has no service (every call here is refused or a no-op) */
+  private val svc get() = if (CoreSwitch.coreRead) null else TtsService.instance
 
   @PluginMethod
   fun start(call: PluginCall) {
+    if (CoreSwitch.coreRead) return call.reject("read-aloud runs in the core (coreRead)")
     // Starting something else while the hidden page is reading: the page is no longer the owner
     if (TtsHeadless.isRunning) TtsHeadless.release()
     TtsService.eventListener = listener
@@ -115,7 +117,7 @@ class AbsTts : Plugin() {
           if (tries++ < 50) main.postDelayed(this, 50) else call.reject("TTS service failed to start")
           return
         }
-        s.controller.apply {
+        s.controller?.apply {
           reset(pendingStreamId)
           this.lang = lang
           this.voiceId = voiceId
@@ -138,7 +140,7 @@ class AbsTts : Plugin() {
       val o = arr.getJSONObject(i)
       list.add(TtsSentence(o.getInt("id"), o.getString("text"), o.getString("cfi"), o.optInt("spine"), o.optInt("paragraph")))
     }
-    s.controller.appendChunk(call.getInt("streamId", 0) ?: 0, call.getInt("seq", 0) ?: 0, list, call.getBoolean("done", false) ?: false, if (call.hasOption("startId")) call.getInt("startId") else null)
+    s.controller?.appendChunk(call.getInt("streamId", 0) ?: 0, call.getInt("seq", 0) ?: 0, list, call.getBoolean("done", false) ?: false, if (call.hasOption("startId")) call.getInt("startId") else null)
     call.resolve()
   }
 
@@ -151,7 +153,7 @@ class AbsTts : Plugin() {
       val o = arr.getJSONObject(i)
       list.add(TtsSentence(o.getInt("id"), o.getString("text"), o.getString("cfi"), o.optInt("spine"), o.optInt("paragraph")))
     }
-    s.controller.prependChunk(call.getInt("streamId", 0) ?: 0, list)
+    s.controller?.prependChunk(call.getInt("streamId", 0) ?: 0, list)
     call.resolve()
   }
 
@@ -221,7 +223,7 @@ class AbsTts : Plugin() {
     // Phase 10 (slice B): with coreTts on and the core ready, the core keeps the timer (utils/core/modules/tts.js)
     if (CoreSwitch.coreTts && CoreHost.isReady) {
       val args = JSONObject().put("target", "tts").put("isChapterTime", endOfChapter).put("ms", call.data.optLong("ms", 0L))
-        .put("untilSpine", untilSpineOf(call)).put("currentSpine", s.controller.currentSentence?.spine ?: JSONObject.NULL)
+        .put("untilSpine", untilSpineOf(call)).put("currentSpine", s.controller?.currentSentence?.spine ?: JSONObject.NULL)
       CoreSleep.call("set", args) { ok, json ->
         if (!CoreSleep.succeeded(ok, json)) setSleepTimerHere(s, call, endOfChapter) else call.resolve()
       }

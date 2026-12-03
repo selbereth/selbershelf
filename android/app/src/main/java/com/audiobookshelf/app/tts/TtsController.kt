@@ -1,27 +1,19 @@
 package com.audiobookshelf.app.tts
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.media.AudioManager
-import android.os.Handler
-import android.os.Looper
-import android.os.Bundle
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import com.audiobookshelf.app.core.CoreHost
 import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.device.DeviceManager
-import com.audiobookshelf.app.player.VolumeBoostManager
 import org.json.JSONObject
-import java.util.Locale
 
 data class TtsSentence(val id: Int, val text: String, val cfi: String, val spine: Int, val paragraph: Int)
 
 /**
- * Native sentence store + feeder loop. Once sentences are here, playback does not depend on JS.
- * Listener callbacks are invoked on arbitrary threads.
+ * Native sentence store + feeder loop of the Kotlin read-aloud path (coreRead off). Once sentences are here, playback does not depend on JS.
+ * The speech itself is a [SpeechEngine] (AndroidSpeech); the volume boost is a [SpeechBoost]. Listener callbacks are invoked on
+ * arbitrary threads.
  */
 class TtsController(private val context: Context) {
   interface Listener {
@@ -114,20 +106,12 @@ class TtsController(private val context: Context) {
   @Volatile var playing = false
     private set
   private var wantPlaying = false
-  private var engine: TextToSpeech? = null
-  @Volatile private var engineReady = false
   private var needMoreSentFor = -1
   private var lastErrorAt = 0L
   private var languageWarned = false
 
-  /**
-   * The engine speaks into an audio session of its own choosing, which the volume boost cannot reach. Utterances are asked to play
-   * in this session instead while the boost is on, and the boost (the audiobook player's setting) is attached to it.
-   */
-  private val audioSessionId: Int by lazy {
-    (context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
-  }
-  private val volumeBoost = VolumeBoostManager()
+  private val speech = AndroidSpeech(context)
+  private val boost = SpeechBoost(context)
 
   /**
    * The session to speak in, or null for the engine's default session. Reads the setting only once the device data is loaded, so it
@@ -136,31 +120,13 @@ class TtsController(private val context: Context) {
    */
   private fun speechSessionId(): Int? {
     val boostDb = if (DeviceManager.isDeviceDataLoaded) DeviceManager.deviceData.deviceSettings?.volumeBoost ?: 0 else 0
-    if (!usesBoostSession(boostDb)) {
-      volumeBoost.setBoost(0)
-      return null
-    }
-    volumeBoost.setAudioSessionId(audioSessionId)
-    volumeBoost.setBoost(boostDb)
-    return audioSessionId
+    return boost.sessionFor(boostDb)
   }
 
   val currentSentence: TtsSentence? get() = synchronized(lock) { store.getOrNull(cursor) }
   val bufferedCount: Int get() = synchronized(lock) { store.size - cursor }
 
-  // Debug builds on an emulator have no working speech engine (Google TTS crashes there), so the
-  // engine is replaced by a timer that "speaks" each sentence. Everything else runs for real.
-  private val useFakeEngine = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
-    (android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.FINGERPRINT.contains("emulator") || android.os.Build.HARDWARE.contains("ranchu"))
-  private val fakeHandler = Handler(Looper.getMainLooper())
-  private val fakeQueue = ArrayDeque<TtsSentence>() // main thread only
-  private var fakeSpeaking = false
-
-  /** Bumped by every stop: callbacks scheduled before it belong to speech that was cut off and do nothing */
-  @Volatile private var fakeGen = 0
-
-  /**
-   * Bumped by every flush. Engines report a flushed utterance late (or as done), and a skip back queues the same sentence again:
+  /** Bumped by every flush. Engines report a flushed utterance late (or as done), and a skip back queues the same sentence again:
    * a callback of the old speech with the same sentence id would otherwise move the cursor past the sentence that was asked for.
    */
   @Volatile private var flushGen = 0
@@ -172,96 +138,27 @@ class TtsController(private val context: Context) {
     return parts[1].toIntOrNull()
   }
 
-  private fun fakeSpeak(s: TtsSentence) {
-    val gen = fakeGen
-    fakeHandler.post {
-      if (gen != fakeGen) return@post
-      fakeQueue.addLast(s)
-      if (!fakeSpeaking) fakeNext()
-    }
-  }
-
-  private fun fakeNext() {
-    val s = fakeQueue.removeFirstOrNull()
-    if (s == null) {
-      fakeSpeaking = false
-      return
-    }
-    val gen = fakeGen
-    fakeSpeaking = true
-    progressListener.onStart(utteranceKey(s.id))
-    val ms = (s.text.length * 45 / rate).toLong().coerceAtLeast(400)
-    // Report each word at the time it would be spoken, like a real engine does
-    Regex("\\S+").findAll(s.text).forEach { word ->
-      fakeHandler.postDelayed({
-        if (gen == fakeGen) progressListener.onRangeStart(utteranceKey(s.id), word.range.first, word.range.last + 1, 0)
-      }, ms * word.range.first / s.text.length)
-    }
-    fakeHandler.postDelayed({
-      if (gen != fakeGen) return@postDelayed
-      progressListener.onDone(utteranceKey(s.id))
-      fakeNext()
-    }, ms)
-  }
-
-  private fun fakeStop() {
-    // Not removeCallbacksAndMessages: that would also drop speech queued right after this stop
-    fakeGen++
-    fakeHandler.post {
-      fakeQueue.clear()
-      fakeSpeaking = false
-    }
-  }
-
   fun init() {
-    if (useFakeEngine) {
-      Log.w(tag, "Using fake speech engine (debug build on emulator)")
-      engineReady = true
-      synchronized(lock) { if (wantPlaying) refill() }
-      return
-    }
-    if (engine != null) return
-    engine = TextToSpeech(context.applicationContext) { status ->
-      if (status != TextToSpeech.SUCCESS) {
-        listener?.onError("engine_unavailable", "Text-to-speech engine failed to initialize")
-        return@TextToSpeech
-      }
-      engine?.setOnUtteranceProgressListener(progressListener)
-      engineReady = true
-      applyVoiceSettings()
-      synchronized(lock) { if (wantPlaying) refill() }
-    }
-  }
-
-  /** `en`, `en-US` and the three letter `eng` are all used in EPUB metadata */
-  private fun localeFor(code: String): Locale {
-    val locale = Locale.forLanguageTag(code.replace('_', '-'))
-    if (locale.language.length != 3) return locale
-    val iso2 = Locale.getISOLanguages().firstOrNull { Locale.Builder().setLanguage(it).build().isO3Language == locale.language }
-    return if (iso2 != null) Locale.Builder().setLanguage(iso2).setRegion(locale.country).build() else locale
+    speech.callbacks = speechCallbacks
+    speech.init(
+      onReady = {
+        applyVoiceSettings()
+        synchronized(lock) { if (wantPlaying) refill() }
+      },
+      onFailed = { listener?.onError("engine_unavailable", "Text-to-speech engine failed to initialize") }
+    )
   }
 
   private fun applyVoiceSettings() {
-    val e = engine ?: return
-    if (!engineReady) return // applied again from the init callback
-    e.setSpeechRate(rate)
-    e.setPitch(pitch)
-    val v = voiceId?.let { id -> e.voices?.firstOrNull { it.name == id } }
-    if (v != null) {
-      e.voice = v
-    } else if (!lang.isNullOrBlank()) {
-      val result = e.setLanguage(localeFor(lang!!))
-      if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-        Log.e(tag, "setLanguage($lang) result=$result")
-        if (!languageWarned) {
-          languageWarned = true
-          listener?.onError("language_unsupported", "No voice available for language $lang")
-        }
-      }
+    if (!speech.isReady) return // applied again from the init callback
+    val missing = speech.configure(rate, pitch, voiceId, lang)
+    if (missing && !languageWarned) {
+      languageWarned = true
+      listener?.onError("language_unsupported", "No voice available for language $lang")
     }
   }
 
-  private val progressListener = object : UtteranceProgressListener() {
+  private val speechCallbacks = object : SpeechCallbacks {
     override fun onStart(utteranceId: String?) {
       val id = sentenceIdOf(utteranceId) ?: return
       var sentence: TtsSentence? = null
@@ -277,8 +174,7 @@ class TtsController(private val context: Context) {
       sentence?.let { listener?.onSentence(it) }
     }
 
-    // Android 8+: called as the engine reaches each word
-    override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+    override fun onRangeStart(utteranceId: String?, start: Int, end: Int) {
       val id = sentenceIdOf(utteranceId) ?: return
       // Only for the sentence being spoken: a flushed one must not move the scroll
       val current = synchronized(lock) { queued.contains(id) }
@@ -347,25 +243,18 @@ class TtsController(private val context: Context) {
 
   /** Must be called with lock held */
   private fun refill() {
-    if (!engineReady) return
+    if (!speech.isReady) return
     while (queued.size < window && nextToQueue < store.size) {
       val s = store[nextToQueue++]
       queued.add(s.id)
-      if (useFakeEngine) {
-        fakeSpeak(s)
-      } else {
-        val params = Bundle()
-        speechSessionId()?.let { params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, it) }
-        engine?.speak(s.text, TextToSpeech.QUEUE_ADD, params, utteranceKey(s.id))
-      }
+      speech.speak(utteranceKey(s.id), s.text, if (speech.isFake) null else speechSessionId())
     }
   }
 
   /** Must be called with lock held */
   private fun flushEngine() {
     flushGen++
-    engine?.stop()
-    if (useFakeEngine) fakeStop()
+    speech.stop()
     queued.clear()
     nextToQueue = cursor
   }
@@ -533,7 +422,7 @@ class TtsController(private val context: Context) {
   }
 
   fun getVoices(forLang: String?): List<Voice> {
-    val all = engine?.voices?.toList() ?: emptyList()
+    val all = speech.voices()
     if (forLang.isNullOrBlank()) return all
     val base = forLang.substringBefore('-').lowercase()
     return all.filter { it.locale.language.lowercase() == base }
@@ -547,12 +436,8 @@ class TtsController(private val context: Context) {
       queued.clear()
       cursor = 0
       nextToQueue = 0
-      volumeBoost.release() // under the lock: refill attaches the boost to the speech session under it
+      boost.release() // under the lock: refill attaches the boost to the speech session under it
     }
-    engine?.stop()
-    engine?.shutdown()
-    fakeHandler.removeCallbacksAndMessages(null)
-    engine = null
-    engineReady = false
+    speech.shutdown()
   }
 }

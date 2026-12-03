@@ -14,6 +14,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
 import com.audiobookshelf.app.core.BookConnector
+import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.data.Book
 import com.audiobookshelf.app.data.LocalMediaProgress
 import com.audiobookshelf.app.device.DeviceManager
@@ -44,6 +45,11 @@ object TtsHeadless {
   fun startNew(context: Context, session: String) = open(context, session, "startNew")
 
   private fun open(context: Context, session: String, entry: String) {
+    // coreRead on: the core owns read-aloud, this page would be a second speaker
+    if (CoreSwitch.coreRead) {
+      Log.w(TAG, "read aloud runs in the core (coreRead): $entry refused")
+      return
+    }
     main.post {
       shutdownNow()
       val app = context.applicationContext
@@ -196,11 +202,11 @@ object TtsHeadless {
         }
         "appendChunk" -> {
           val s = service ?: throw IllegalStateException("No TTS session")
-          s.controller.appendChunk(input.optInt("streamId"), input.optInt("seq"), sentences(input.optJSONArray("sentences")), input.optBoolean("done"), if (input.has("startId") && !input.isNull("startId")) input.getInt("startId") else null)
+          s.controller?.appendChunk(input.optInt("streamId"), input.optInt("seq"), sentences(input.optJSONArray("sentences")), input.optBoolean("done"), if (input.has("startId") && !input.isNull("startId")) input.getInt("startId") else null)
         }
         "prependChunk" -> {
           val s = service ?: throw IllegalStateException("No TTS session")
-          s.controller.prependChunk(input.optInt("streamId"), sentences(input.optJSONArray("sentences")))
+          s.controller?.prependChunk(input.optInt("streamId"), sentences(input.optJSONArray("sentences")))
         }
         "play" -> service?.startPlayback()
         "pause" -> service?.controller?.pause()
@@ -243,7 +249,7 @@ object TtsHeadless {
         if (tries < 50) main.postDelayed({ waitForService(input, tries + 1) }, 50) else Log.e(TAG, "TTS service failed to start")
         return
       }
-      s.controller.apply {
+      s.controller?.apply {
         reset(input.optInt("streamId"))
         lang = input.optString("lang").ifEmpty { null }
         voiceId = input.optString("voiceId").ifEmpty { null }

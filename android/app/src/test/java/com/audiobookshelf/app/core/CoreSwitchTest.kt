@@ -13,7 +13,8 @@ class CoreSwitchTest {
     val v = CoreSwitch.resolve(emptyMap<String, Any>())
     on.forEach { assertTrue("$it is on by default", v.getValue(it)) }
     assertFalse("coreCast stays off by default", v.getValue("coreCast"))
-    assertEquals(8, v.size)
+    assertFalse("coreRead stays off by default", v.getValue("coreRead"))
+    assertEquals(9, v.size)
   }
 
   @Test fun valuesFromTheDefaultOffEraAreDropped() {
