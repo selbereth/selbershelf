@@ -3,10 +3,20 @@ package com.audiobookshelf.app.core
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.audiobookshelf.app.data.Book
+import com.audiobookshelf.app.data.BookMetadata
+import com.audiobookshelf.app.data.EBookFile
+import com.audiobookshelf.app.data.FileMetadata
+import com.audiobookshelf.app.data.LocalFile
+import com.audiobookshelf.app.data.LocalLibraryItem
+import com.audiobookshelf.app.managers.DbManager
+import com.audiobookshelf.app.device.DeviceManager
 import org.json.JSONObject
+import java.io.File
 
 /**
  * Debug builds only (Phase 0 spike):
@@ -109,6 +119,25 @@ class CoreDebugReceiver : BroadcastReceiver() {
       } catch (e: Exception) {
         Log.e("DebugLog", "logs failed: ${e.message}")
       }
+      // Read-aloud e2e (debug only, no server): registers an EPUB the app can read as a downloaded local book with no server connection.
+      //   --es path <file, default /data/local/tmp/read-e2e-long.epub> --es id <item id, default debug-epub-book> --es title <title>
+      // The file is copied into the app's files dir and the item is saved through DbManager (the store the core's db reads)
+      "importBook" -> Thread {
+        try {
+          importBook(app, intent.getStringExtra("path") ?: DEBUG_EPUB, intent.getStringExtra("id") ?: DEBUG_BOOK_ID, intent.getStringExtra("title") ?: "Debug EPUB")
+        } catch (e: Exception) {
+          Log.e("CoreDebug", "importBook failed: ${e.message}", e)
+        }
+      }.start()
+      // Read-back for the e2e: the local progress of the book, the read-aloud session record (last sentence id and cfi), the speed
+      // and the book's history, to logcat (tag CoreDebug). --es id <item id>
+      "readBack" -> Thread {
+        try {
+          readBack(app, intent.getStringExtra("id") ?: DEBUG_BOOK_ID)
+        } catch (e: Exception) {
+          Log.e("CoreDebug", "readBack failed: ${e.message}", e)
+        }
+      }.start()
       "stop" -> CoreHost.stop()
       "crash" -> CoreHost.crashForTest()
       "timers" -> CoreHost.callUp("core", "timerTest", JSONObject().put("sleepMs", intent.getIntExtra("sleepMs", 60000)).put("durationMs", intent.getIntExtra("durationMs", 300000)), 5000) { _, _ -> }
@@ -163,4 +192,47 @@ class CoreDebugReceiver : BroadcastReceiver() {
     }
     Log.i("CoreDebug", "handled ${intent.getStringExtra("action")}")
   }
+}
+
+private const val DEBUG_EPUB = "/data/local/tmp/read-e2e-long.epub"
+private const val DEBUG_BOOK_ID = "debug-epub-book"
+
+/**
+ * Debug only: copies [source] into the app's files dir and saves it as a downloaded book with no server connection, through
+ * DbManager.saveLocalLibraryItem (the store the core's db reads, the same write a download makes). The shape is the one
+ * BookConnector.copyLocal and the hub's local.books read: mediaType book, one EPUB in localFiles (mimeType application/epub+zip)
+ * with a contentUrl the app can open, serverConnectionConfigId null.
+ */
+private fun importBook(app: android.content.Context, path: String, id: String, title: String) {
+  DbManager.initialize(app)
+  val dir = File(app.filesDir, "debug-books").apply { mkdirs() }
+  val target = File(dir, "$id.epub")
+  File(path).copyTo(target, overwrite = true)
+  val uri = Uri.fromFile(target).toString()
+  val size = target.length()
+  val fileId = "$id-epub"
+  val fileMeta = FileMetadata(target.name, "epub", target.absolutePath, "debug-books/${target.name}", size)
+  val metadata = BookMetadata(title, null, mutableListOf(), null, mutableListOf(), null, null, null, null, null, null, "en", false, null, null, null, null, null)
+  val ebook = EBookFile("", fileMeta, "epub", true, fileId, uri)
+  val book = Book(metadata, null, listOf(), null, null, mutableListOf(), ebook, size, 0.0, 0)
+  val file = LocalFile(fileId, target.name, uri, dir.absolutePath, target.absolutePath, "application/epub+zip", size)
+  val item = LocalLibraryItem(id, "", dir.absolutePath, target.absolutePath, uri, false, "book", book, mutableListOf(file), null, null, true, null, null, null, null)
+  DeviceManager.dbManager.saveLocalLibraryItem(item)
+  Log.i("CoreDebug", "importBook saved id=$id title=$title bytes=$size file=${target.absolutePath}")
+}
+
+/** Debug only: the saved state of a read-aloud book, to logcat (CoreDebug): progress row, session record, speed, history */
+private fun readBack(app: android.content.Context, id: String) {
+  DbManager.initialize(app)
+  val p = DeviceManager.dbManager.getLocalMediaProgress(id)
+  Log.i("CoreDebug", "readBack progress id=$id ebookLocation=${p?.ebookLocation} ebookProgress=${p?.ebookProgress} currentTime=${p?.currentTime} lastUpdate=${p?.lastUpdate} isFinished=${p?.isFinished}")
+  val session = com.audiobookshelf.app.core.Store.get("readAloud", "session")
+  if (session == null) {
+    Log.i("CoreDebug", "readBack session none")
+  } else {
+    val o = JSONObject(session)
+    Log.i("CoreDebug", "readBack session sentenceId=${o.opt("sentenceId")} cfi=${o.opt("cfi")} spine=${o.opt("spine")} percent=${o.opt("percent")} playing=${o.opt("playing")} savedAt=${o.opt("savedAt")} localLibraryItemId=${o.opt("localLibraryItemId")}")
+  }
+  Log.i("CoreDebug", "readBack rate=${com.audiobookshelf.app.core.Store.get("readAloud", "rate")}")
+  Log.i("CoreDebug", "readBack history=${com.audiobookshelf.app.core.Store.get("ebookHistory", id)?.take(400)}")
 }
