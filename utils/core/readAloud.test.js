@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert'
 import { readAloudModule, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY } from './modules/readAloud'
+import { HISTORY_SENTENCES } from './modules/ttsSentences'
 
 let passed = 0
 const test = async (name, fn) => {
@@ -20,7 +21,7 @@ const settle = async () => {
 }
 
 /** Fake EPUB: the handle's sentences start like ttsSentences.js (two sentences of history, the start flagged) */
-function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false } = {}) {
+function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false, realHistory = false } = {}) {
   const opens = []
   const streams = []
   const handles = []
@@ -48,8 +49,10 @@ function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false
           streams.push(o)
           const k = o.startCfi ? SENTENCES.findIndex((s) => s.cfi === o.startCfi) : o.startAtSpine ? SENTENCES.findIndex((s) => s.spine === o.startSpine) : -1
           const from = k < 0 ? (o.startSpine ? SENTENCES.findIndex((s) => s.spine === o.startSpine) : 0) : k
+          // realHistory: as ttsSentences.js, up to HISTORY_SENTENCES sentences before the start come first (none flagged), the start is flagged
+          const first = k < 0 ? Math.max(0, from) : realHistory ? Math.max(0, k - HISTORY_SENTENCES) : Math.max(0, k - 2)
           return (async function* () {
-            for (let i = k < 0 ? Math.max(0, from) : Math.max(0, k - 2); i < N; i++) {
+            for (let i = first; i < N; i++) {
               if (failAt !== null && i === failAt) throw new Error('the text failed')
               yield { id: i, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: SENTENCES[i].spine, paragraph: Math.floor(i / 5) + 1, ...(i === (k < 0 ? from : k) ? { atStart: true } : {}) }
             }
@@ -187,10 +190,10 @@ function fakeTimers() {
 }
 
 /** A core with the module on (or off) and the fakes. `saved` is a session record already in the store */
-async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined } = {}) {
+async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false } = {}) {
   const clock = { t: now }
   const native = fakeNative({ coreRead, failCalls })
-  const ebook = fakeEbook({ known, failOpen, failAt, hang })
+  const ebook = fakeEbook({ known, failOpen, failAt, hang, realHistory })
   const dbx = device === undefined ? fakeDb(rows) : fakeDb(rows, device)
   dbx.clock.t = clock.t
   if (rateSaved) dbx.data.set('readAloud/rate', { rate: rateSaved })
@@ -965,3 +968,19 @@ await test('the cover path of a session is kept in the record and carried in the
   assert.strictEqual(again.mod.state().coverPath, '/library/srv-1/cover.jpg', 'a restored session has its cover path')
 })
 
+await test('a resume from a saved place speaks the start sentence first, even with the real history (60 sentences) before it; no position is saved from the history', async () => {
+  // ttsSentences.js holds the sentences before the start back and yields them first, unflagged, then the start. The first send
+  // used to stop at four sentences, before the start was seen: native got no startId and spoke the history from its first sentence,
+  // and each finished history sentence moved the saved place back to the top of that stretch
+  const t = await setup({ saved: savedRecord({ cfi: 'c100', spine: 1, sentenceId: 100, playing: false }), realHistory: true })
+  const r = await t.mod.resume()
+  assert.strictEqual(r.playing, true)
+  const restart = t.native.callsOf('restart')[0].args
+  assert.strictEqual(restart.startId, 100, 'the restart names the saved sentence')
+  assert.strictEqual(t.native.queue[0], 100, 'native speaks from the saved sentence, not from the history')
+  await t.native.step(3, t.clock.t)
+  await t.timers.fire()
+  const saved = t.progress.writes.map((w) => w.updatePayload.ebookLocation)
+  assert.ok(saved.length > 0, 'the position is saved as sentences are read')
+  assert.ok(saved.every((cfi) => Number(cfi.slice(1)) >= 100), 'the saved place never goes back before the saved one: ' + saved.join(' '))
+})
