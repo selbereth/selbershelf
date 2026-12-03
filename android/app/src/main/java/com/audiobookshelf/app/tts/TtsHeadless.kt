@@ -217,9 +217,9 @@ object TtsHeadless {
         "reset" -> service?.controller?.reset(input.optInt("streamId"))
         "setRate" -> {
           val rate = input.optDouble("rate", 1.0).toFloat()
-          service?.controller?.changeRate(rate) ?: TtsController.saveRate(context, rate)
+          service?.controller?.changeRate(rate) ?: ReadAloudPrefs.saveRate(context, rate)
         }
-        "getRate" -> return JSONObject().put("rate", TtsController.savedRate(context).toString().toDouble())
+        "getRate" -> return JSONObject().put("rate", ReadAloudPrefs.savedRate(context).toString().toDouble())
         "setPitch" -> service?.controller?.updateVoice(newPitch = input.optDouble("pitch", 1.0).toFloat())
         "setVoice" -> service?.controller?.updateVoice(newVoiceId = input.optString("voiceId"))
         "getState" -> {

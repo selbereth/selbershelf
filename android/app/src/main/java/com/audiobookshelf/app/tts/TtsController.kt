@@ -33,20 +33,9 @@ class TtsController(private val context: Context) {
   }
 
   companion object {
-    private const val RATE_PREFS = "tts_prefs"
-
     /** The fields of the core's `tts/sentenceDone` event: the sentence that finished, its cfi, and the spine of the next one (null: none) */
     fun sentenceDoneFields(id: Int, cfi: String?, nextSpine: Int?): Map<String, Any?> = mapOf("id" to id, "cfi" to cfi, "nextSpine" to nextSpine)
 
-    /** The saved reading speed, 0 when it was never set. The one place the speed is kept: the web part and the watch both read it. */
-    fun savedRate(context: Context): Float = context.getSharedPreferences(RATE_PREFS, Context.MODE_PRIVATE).getFloat("rate", 0f)
-
-    fun saveRate(context: Context, rate: Float) {
-      context.getSharedPreferences(RATE_PREFS, Context.MODE_PRIVATE).edit().putFloat("rate", rate).apply()
-    }
-
-    /** Speech is played in the boost session only when there is a boost: at 0 the engine keeps its default session, as before */
-    fun usesBoostSession(boostDb: Int): Boolean = boostDb > 0
   }
 
   /** A chapter skip from outside the screen (the watch): handed to whoever runs the session's JavaScript */
@@ -56,7 +45,7 @@ class TtsController(private val context: Context) {
 
   /** The one way to change the reading speed: saves it, applies it to the voice and tells the app's screen */
   fun changeRate(newRate: Float) {
-    saveRate(context, newRate)
+    ReadAloudPrefs.saveRate(context, newRate)
     updateVoice(newRate = newRate)
     listener?.onRate(newRate)
   }

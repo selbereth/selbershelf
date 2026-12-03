@@ -3,6 +3,7 @@ package com.audiobookshelf.app.pebble
 import android.content.Context
 import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.tts.TtsController
+import com.audiobookshelf.app.tts.ReadAloudPrefs
 import com.audiobookshelf.app.tts.TtsHeadless
 import com.audiobookshelf.app.tts.TtsService
 import com.audiobookshelf.app.tts.TtsSnapshot
@@ -23,7 +24,7 @@ class TtsPrimitives(private val context: Context) {
    */
   private fun rate(): Float {
     if (CoreSwitch.coreRead) return TtsService.instance?.readAloud?.currentRate ?: 1f
-    return controller?.rate ?: TtsController.savedRate(context).takeIf { it > 0f } ?: 1f
+    return controller?.rate ?: ReadAloudPrefs.savedRate(context).takeIf { it > 0f } ?: 1f
   }
 
   fun state(): JSONObject {
@@ -70,7 +71,7 @@ class TtsPrimitives(private val context: Context) {
       return
     }
     val live = controller
-    if (live != null) withContext(Dispatchers.Main) { live.changeRate(rate) } else TtsController.saveRate(context, rate)
+    if (live != null) withContext(Dispatchers.Main) { live.changeRate(rate) } else ReadAloudPrefs.saveRate(context, rate)
   }
 
   /** Carries on a saved session in the hidden page (the app is closed) */

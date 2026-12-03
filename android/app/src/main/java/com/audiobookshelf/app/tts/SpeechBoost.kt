@@ -18,7 +18,7 @@ class SpeechBoost(context: Context) {
 
   /** The session to speak in for [boostDb], null for the engine's default session. Call with the owner's lock held */
   fun sessionFor(boostDb: Int): Int? {
-    if (!TtsController.usesBoostSession(boostDb)) {
+    if (!ReadAloudPrefs.usesBoostSession(boostDb)) {
       volumeBoost.setBoost(0)
       return null
     }

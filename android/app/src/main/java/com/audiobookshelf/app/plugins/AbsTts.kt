@@ -10,6 +10,7 @@ import com.audiobookshelf.app.core.CoreSleep
 import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.player.PlayerNotificationService
 import com.audiobookshelf.app.tts.TtsController
+import com.audiobookshelf.app.tts.ReadAloudPrefs
 import com.audiobookshelf.app.tts.TtsHeadless
 import com.audiobookshelf.app.tts.TtsSentence
 import com.audiobookshelf.app.tts.TtsService
@@ -200,13 +201,13 @@ class AbsTts : Plugin() {
     val rate = call.getFloat("rate", 1f) ?: 1f
     // coreRead on: the core owns the speed (it is told, and the queue takes it); the native prefs are not written
     if (CoreSwitch.coreRead) TtsService.nativeRateChanged(rate)
-    else svc?.controller?.changeRate(rate) ?: TtsController.saveRate(context, rate)
+    else svc?.controller?.changeRate(rate) ?: ReadAloudPrefs.saveRate(context, rate)
     call.resolve()
   }
 
   @PluginMethod
   fun getRate(call: PluginCall) {
-    call.resolve(JSObject().put("rate", TtsController.savedRate(context).toString().toDouble()))
+    call.resolve(JSObject().put("rate", ReadAloudPrefs.savedRate(context).toString().toDouble()))
   }
 
   @PluginMethod
