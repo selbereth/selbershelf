@@ -8,7 +8,8 @@
  * Pebble watch's read-aloud primitives are this module too (modules/pebble.js readAloudTts: the snapshot, play/pause, skips, speed,
  * start and resume), so the watch never reaches the native snapshot or a hidden page for read-aloud.
  *
- * NATIVE CONTRACT (new; native does not implement it yet). The connector is `readAloud`, not `tts`: `tts` is the live connector
+ * NATIVE CONTRACT (implemented in android/.../core/ReadAloudConnector.kt and the TtsService queue; the events are ReadAloudEvents).
+ * The connector is `readAloud`, not `tts`: `tts` is the live connector
  * of today's read-aloud (TtsConnector.kt: pause for the sleep timer; events tts/sentenceDone, which ttsProgress.js and ttsSleep
  * consume), so the new names must not collide with it.
  *
