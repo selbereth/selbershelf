@@ -1585,6 +1585,9 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', coverPath: rec.coverPath || null, voiceId: rec.voiceId || null, lang: rec.lang || null },
       { cfi: rec.cfi, spine, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0, chapters, chapterIndex, range: { index: chapterIndex, start: rec.chapterStart || 0, end: rec.chapterEnd || 0 } }
     )
+    // The record was saved while the session played; the restored session is paused (S.playing is false), so the record says so too.
+    // Only the flag changes: the place and the time stay as they were saved
+    if (rec.playing) await db.serial(() => db.store.put(COLLECTIONS.readAloud, KEY, { ...rec, playing: false }))
     return stateOf()
   }
 

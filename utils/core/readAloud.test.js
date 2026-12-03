@@ -381,6 +381,15 @@ await test('a restored paused session comes back paused at its place; at start i
   assert.strictEqual(pv.data.currentId, 40)
 })
 
+await test('a restored session is paused in the store record too: the record saved while it played says playing false after the restore', async () => {
+  const t = await setup({ saved: savedRecord({ playing: true }) })
+  assert.strictEqual(t.mod.state().playing, false, 'the core says paused')
+  const rec = t.dbx.data.get('readAloud/' + KEY)
+  assert.strictEqual(rec.playing, false, 'the record the store holds must agree with the core')
+  assert.strictEqual(rec.cfi, 'c40', 'the place is kept')
+  assert.strictEqual(rec.sentenceId, 40, 'the place is kept')
+})
+
 await test('with the switch off, nothing is previewed or emitted at start', async () => {
   const t = await setup({ coreRead: false, saved: savedRecord() })
   assert.strictEqual(t.ebook.opens.length, 0)
