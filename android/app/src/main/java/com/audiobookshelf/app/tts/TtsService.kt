@@ -87,6 +87,16 @@ class TtsService : Service() {
 
     /** Set by the plugin so events reach JS; reapplied when the service is created */
     @Volatile var eventListener: TtsController.Listener? = null
+
+    /**
+     * The speed changed on native's side (AbsTts.setRate, the Pebble hub's setRate) with coreRead on. The queue takes it for the
+     * following sentences, and the core is told (readAloud.rate): the core keeps the rate, native keeps none. Works without a
+     * running service too, so the core still gets the change.
+     */
+    fun nativeRateChanged(rate: Float) {
+      instance?.readAloud?.setRate(rate)
+      ReadAloudEvents.rate(rate)
+    }
   }
 
   /** The Kotlin path's sentence store and engine (coreRead off); null while coreRead is on */
@@ -109,6 +119,7 @@ class TtsService : Service() {
   private var author = ""
   /** The cover, as in the audiobook notification: it is what gives the notification its colours */
   private var cover: Bitmap? = null
+  private var coverUri: String? = null
   private var coverJob: Job? = null
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
   private var noisyRegistered = false
@@ -129,8 +140,15 @@ class TtsService : Service() {
     when (change) {
       AudioManager.AUDIOFOCUS_LOSS -> {
         resumeOnFocusGain = false
+        val waitingForFocus = readAloudPausedByFocus
         readAloudPausedByFocus = false
-        if (isSpeaking()) pauseSpeech("focus")
+        if (CoreSwitch.coreRead) {
+          // Permanent: the core is told why (focusLost), and no focusGained follows. A queue already paused by a transient loss
+          // is told too, so the core does not keep the transient reason
+          if (readAloud?.playing == true || waitingForFocus) readAloud?.pause("focusLost")
+        } else if (isSpeaking()) {
+          pauseSpeech("focus")
+        }
       }
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
         if (isSpeaking()) {
@@ -150,6 +168,7 @@ class TtsService : Service() {
           readAloudPausedByFocus = false
           ReadAloudEvents.focusGained()
         }
+        // Gained without a pause of ours: nothing to tell the core. The request stays until the core pauses or stops
       }
     }
   }
@@ -193,7 +212,8 @@ class TtsService : Service() {
     override fun onSentenceDone(id: Int, queued: Int) = ReadAloudEvents.sentenceDone(id, queued)
     override fun onState(playing: Boolean, reason: String?) {
       mainHandler.post {
-        if (playing) acquireResources() else releaseResources()
+        // A transient focus loss keeps the request, so AUDIOFOCUS_GAIN still arrives (see focusListener)
+        if (playing) acquireResources() else releaseResources(keepFocus = readAloudKeepsFocus(playing, reason))
         updateSession()
       }
       ReadAloudEvents.state(playing, reason)
@@ -415,6 +435,8 @@ class TtsService : Service() {
   }
 
   private fun requestFocus(): Boolean {
+    // A request kept for a transient loss is replaced here: it must not stay registered next to the new one (coreRead only)
+    if (CoreSwitch.coreRead) focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
     val attrs = AudioAttributes.Builder()
       .setUsage(AudioAttributes.USAGE_MEDIA)
       .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -460,8 +482,15 @@ class TtsService : Service() {
 
   /** Same sources as the audiobook player: a downloaded item's local cover, otherwise the server's cover image */
   private fun loadCover(uriString: String?) {
+    // Every restart sends the cover: the same one is kept, another (or none) replaces the last book's, so it never shows on the next book
+    if (uriString == coverUri && (cover != null || coverJob?.isActive == true)) return
+    coverUri = uriString
     coverJob?.cancel()
-    if (uriString.isNullOrBlank()) return
+    cover = null
+    if (uriString.isNullOrBlank()) {
+      updateSession()
+      return
+    }
     coverJob = scope.launch {
       var uri = Uri.parse(uriString)
       if (uri.scheme == "file") {
