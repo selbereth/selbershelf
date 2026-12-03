@@ -11,8 +11,17 @@ const transport = {
 const loadEbook = () =>
   new Promise((resolve, reject) => {
     if (window.__ebookFactory) return resolve(window.__ebookFactory)
-    // The iOS core has no document: it cannot load the bundle, and EPUB reading is not offered there
-    if (typeof document === 'undefined') return reject(new Error('EPUB reading is not on this platform'))
+    // The iOS core has no document: native gives the source of the iOS EPUB bundle (CoreHost.swift), which runs once
+    if (typeof document === 'undefined') {
+      const source = window.NativeCore.ebookBundleSource ? window.NativeCore.ebookBundleSource() : ''
+      if (!source) return reject(new Error('EPUB reading is not on this platform'))
+      try {
+        ;(0, eval)(source)
+      } catch (e) {
+        return reject(e)
+      }
+      return window.__ebookFactory ? resolve(window.__ebookFactory) : reject(new Error('EPUB bundle did not load'))
+    }
     const script = document.createElement('script')
     script.src = 'ebook-bundle.js'
     script.onload = () => (window.__ebookFactory ? resolve(window.__ebookFactory) : reject(new Error('EPUB bundle did not load')))

@@ -130,6 +130,16 @@ final class CoreHost {
         native.setObject(call, forKeyedSubscript: "call" as NSString)
         native.setObject(answerUp, forKeyedSubscript: "answerUp" as NSString)
         native.setObject(readyBlock, forKeyedSubscript: "ready" as NSString)
+        // The EPUB bundle (ebook-bundle.js, built by build:core-ios) is read when the core first opens a book (entry.js loadEbook)
+        let ebookBundleSource: @convention(block) () -> String = {
+            guard let url = Bundle.main.url(forResource: "ebook-bundle", withExtension: "js", subdirectory: "public/core-ios"),
+                  let source = try? String(contentsOf: url, encoding: .utf8) else {
+                NSLog("[core] ebook-bundle.js missing from the app bundle (run npm run build:core-ios and cap sync)")
+                return ""
+            }
+            return source
+        }
+        native.setObject(ebookBundleSource, forKeyedSubscript: "ebookBundleSource" as NSString)
         ctx.setObject(native, forKeyedSubscript: "NativeCore" as NSString)
 
         guard let url = Bundle.main.url(forResource: "bundle", withExtension: "js", subdirectory: "public/core-ios"),
