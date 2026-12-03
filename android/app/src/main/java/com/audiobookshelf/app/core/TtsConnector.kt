@@ -17,12 +17,17 @@ class TtsConnector : Connector {
     when (method) {
       "pause" -> {
         val reason = args.optString("reason", "").ifEmpty { null }
-        main.post { TtsService.instance?.controller?.pause(reason) }
+        main.post { TtsService.instance?.pauseSpeech(reason) }
         reply(true, "")
       }
       // The core's chapter sleep: native stops before the first sentence of this spine (only it can stop between two sentences,
       // TtsController.onDone). null disarms. The core decides which spine and when it is set or cleared (utils/core/modules/tts.js)
       "armChapterSleep" -> {
+        // coreRead: the queue has no sentences' chapters (the readAloud contract), so the core cannot be answered here
+        if (CoreSwitch.coreRead) {
+          reply(false, "armChapterSleep is not in the readAloud contract (coreRead)")
+          return
+        }
         val until = if (args.isNull("untilSpine")) null else args.optLong("untilSpine").coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         main.post { TtsService.instance?.controller?.sleepUntilSpine = until }
         reply(true, "")

@@ -35,7 +35,7 @@ class TtsPrimitives(private val context: Context) {
 
   suspend fun playPause() {
     val service = TtsService.instance ?: return
-    withContext(Dispatchers.Main) { if (service.controller.playing) service.controller.pause() else service.startPlayback() }
+    withContext(Dispatchers.Main) { if (service.isSpeaking()) service.pauseSpeech() else service.startPlayback() }
   }
 
   suspend fun pause() {
@@ -44,7 +44,7 @@ class TtsPrimitives(private val context: Context) {
 
   suspend fun skip(forward: Boolean) {
     val service = TtsService.instance ?: return
-    withContext(Dispatchers.Main) { service.controller.skip("paragraph", if (forward) 1 else -1) }
+    withContext(Dispatchers.Main) { service.controller?.skip("paragraph", if (forward) 1 else -1) }
   }
 
   /** [TtsController.changeRate] saves it, applies it to the voice and tells the app's screen: the same call the screen's own control ends in */

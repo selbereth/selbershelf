@@ -53,6 +53,11 @@ class CoreDebugReceiver : BroadcastReceiver() {
         CoreSwitch.writeTts(app, intent.getBooleanExtra("on", false))
         Log.i("CoreDebug", "coreTts written on=${intent.getBooleanExtra("on", false)}: restart the app process for it to apply")
       }
+      // Read-aloud switch: the core owns the speech queue (readAloud connector). Applies at the next start of the app, like the others
+      "coreRead" -> {
+        CoreSwitch.writeRead(app, intent.getBooleanExtra("on", false))
+        Log.i("CoreDebug", "coreRead written on=${intent.getBooleanExtra("on", false)}: restart the app process for it to apply")
+      }
       // Phase 9 switch: the core decides the auto-rewind after a pause. Applies at the next start of the app, like the others
       "corePlayer" -> {
         CoreSwitch.writePlayer(app, intent.getBooleanExtra("on", false))

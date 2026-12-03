@@ -24,6 +24,7 @@ object CoreSwitch {
   const val PLAYER_KEY = "corePlayer"
   const val TTS_KEY = "coreTts"
   const val CAST_KEY = "coreCast"
+  const val READ_KEY = "coreRead"
   const val DEFAULTS_VERSION_KEY = "defaultsVersion"
   const val DEFAULTS_VERSION = 1
 
@@ -34,7 +35,7 @@ object CoreSwitch {
    */
   val DEFAULTS: Map<String, Boolean> = linkedMapOf(
     KEY to true, SLEEP_KEY to true, UI_KEY to true, PEBBLE_KEY to true, DOWNLOAD_KEY to true, PLAYER_KEY to true, TTS_KEY to true,
-    CAST_KEY to false
+    CAST_KEY to false, READ_KEY to false
   )
 
   /** The switch keys a stored preference file must lose before the defaults apply (values from an older defaults version) */
@@ -84,6 +85,11 @@ object CoreSwitch {
   var coreTts = false
     private set
 
+  /** The read-aloud (EPUB) speech runs in the core: the core owns the queue, native only speaks (readAloud.kt). Off: TtsController, as before */
+  @Volatile
+  var coreRead = false
+    private set
+
   /** Phase 10 (slice C1): the core decides the Cast player switch and the Cast device volume (utils/core/modules/cast.js). Off: Kotlin */
   @Volatile
   var coreCast = false
@@ -113,12 +119,15 @@ object CoreSwitch {
     corePlayer = v.getValue(PLAYER_KEY)
     coreTts = v.getValue(TTS_KEY)
     coreCast = v.getValue(CAST_KEY)
+    coreRead = v.getValue(READ_KEY)
     android.util.Log.i("CoreSwitch", "switches (defaults v$DEFAULTS_VERSION, dropped ${stale.sorted()}): $v")
   }
 
   fun writeTts(context: Context, on: Boolean) = put(context, TTS_KEY, on)
 
   fun writeCast(context: Context, on: Boolean) = put(context, CAST_KEY, on)
+
+  fun writeRead(context: Context, on: Boolean) = put(context, READ_KEY, on)
 
   fun writeUi(context: Context, on: Boolean) = put(context, UI_KEY, on)
 

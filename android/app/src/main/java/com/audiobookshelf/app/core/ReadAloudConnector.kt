@@ -1,0 +1,123 @@
+package com.audiobookshelf.app.core
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.audiobookshelf.app.tts.ReadAloudSentence
+import com.audiobookshelf.app.tts.TtsService
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The `readAloud` connector (coreRead on; the contract is the header of utils/core/modules/readAloud.js). Native only speaks: the
+ * calls go to the speech queue of the TtsService, and the queue's facts go up as events. No decision is made here.
+ */
+class ReadAloudConnector(private val context: Context) : Connector {
+  private val main = Handler(Looper.getMainLooper())
+
+  override fun call(method: String, args: JSONObject, reply: (Boolean, String) -> Unit) {
+    if (!CoreSwitch.coreRead) {
+      reply(false, "readAloud is off (coreRead)")
+      return
+    }
+    when (method) {
+      "restart" -> {
+        val sentences = sentencesOf(args)
+        val startId = if (args.has("startId") && !args.isNull("startId")) args.getInt("startId") else null
+        val done = args.optBoolean("done", false)
+        val rate = args.optDouble("rate", 1.0).toFloat()
+        val voiceId = args.optString("voiceId", "").ifEmpty { null }
+        val lang = args.optString("lang", "").ifEmpty { null }
+        // The notification's title, author and cover are optional: the contract does not carry them yet
+        main.post { startService(args) }
+        withService(reply, 0) { it.readAloudRestart(rate, voiceId, lang, sentences, startId, done) }
+      }
+      "speak" -> {
+        val sentences = sentencesOf(args)
+        val done = args.optBoolean("done", false)
+        onService(reply, "no read-aloud session") { it.readAloudSpeak(sentences, done) }
+      }
+      "play" -> {
+        val rate = args.optDouble("rate", 1.0).toFloat()
+        onService(reply, "no read-aloud session") { it.readAloudPlay(rate) }
+      }
+      "pause" -> onService(reply, null) { it.readAloudPause() }
+      "stop" -> onService(reply, null) { it.readAloudStop() }
+      else -> reply(false, "unknown readAloud.$method")
+    }
+  }
+
+  private fun sentencesOf(args: JSONObject): List<ReadAloudSentence> {
+    val array: JSONArray = args.optJSONArray("sentences") ?: return emptyList()
+    return (0 until array.length()).map { i ->
+      val o = array.getJSONObject(i)
+      ReadAloudSentence(o.getInt("id"), o.getString("text"))
+    }
+  }
+
+  private fun startService(args: JSONObject) {
+    ContextCompat.startForegroundService(context, Intent(context, TtsService::class.java).apply {
+      action = TtsService.ACTION_START
+      putExtra(TtsService.EXTRA_TITLE, args.optString("title", ""))
+      putExtra(TtsService.EXTRA_AUTHOR, args.optString("author", ""))
+      putExtra(TtsService.EXTRA_COVER_URI, args.optString("coverUri", ""))
+    })
+  }
+
+  /** Runs [block] on the service once it exists (it is created asynchronously), then answers */
+  private fun withService(reply: (Boolean, String) -> Unit, tries: Int, block: (TtsService) -> Unit) {
+    main.post {
+      val service = TtsService.instance
+      if (service != null) {
+        try {
+          block(service)
+          reply(true, "")
+        } catch (e: Exception) {
+          reply(false, e.message ?: "failed")
+        }
+      } else if (tries < 50) {
+        main.postDelayed({ withService(reply, tries + 1, block) }, 50)
+      } else {
+        reply(false, "read-aloud service failed to start")
+      }
+    }
+  }
+
+  /** Runs [block] on the running service, or answers [missing] when there is none (null: nothing to do, answer ok) */
+  private fun onService(reply: (Boolean, String) -> Unit, missing: String?, block: (TtsService) -> Unit) {
+    main.post {
+      val service = TtsService.instance
+      when {
+        service != null -> try {
+          block(service)
+          reply(true, "")
+        } catch (e: Exception) {
+          reply(false, e.message ?: "failed")
+        }
+        missing == null -> reply(true, "")
+        else -> reply(false, missing)
+      }
+    }
+  }
+}
+
+/**
+ * The events the queue reports up (connector `readAloud`). CoreHost stamps each with the time it happened and keeps their order.
+ * `mediaKey` is not in the contract yet: the notification and media keys report it, and the core has to handle it (open question).
+ */
+object ReadAloudEvents {
+  fun sentenceStart(id: Int, queued: Int) = CoreHost.emit("readAloud", "sentenceStart", JSONObject().put("id", id).put("queued", queued))
+
+  fun sentenceDone(id: Int, queued: Int) = CoreHost.emit("readAloud", "sentenceDone", JSONObject().put("id", id).put("queued", queued))
+
+  fun state(playing: Boolean, reason: String?) =
+    CoreHost.emit("readAloud", "state", JSONObject().put("playing", playing).put("reason", reason ?: JSONObject.NULL))
+
+  fun error(message: String) = CoreHost.emit("readAloud", "error", JSONObject().put("message", message))
+
+  fun ended() = CoreHost.emit("readAloud", "ended", JSONObject())
+
+  fun mediaKey(keyCode: Int) = CoreHost.emit("readAloud", "mediaKey", JSONObject().put("keyCode", keyCode))
+}
