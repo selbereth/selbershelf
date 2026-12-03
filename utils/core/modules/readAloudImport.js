@@ -21,6 +21,12 @@ export const SESSION_KEY = 'session' // readAloud.js KEY
 export const RATE_KEY = 'rate' // readAloud.js RATE_KEY
 export const HISTORY_MAX = 100 // readAloud.js HISTORY_MAX (ebookHistory.js MAX_EVENTS)
 export const SOURCES = ['web', 'native']
+/**
+ * The screen's own values, handed over by the screen: 'web' (Android, which marked it done before iOS had the core) and 'web-ios'
+ * (iOS). iOS has its own marker so that a marker an earlier build left on the device cannot stop the iOS import: the iOS values were
+ * written by the old JS path, which ran there until this build. Every write below still checks the core's newer data.
+ */
+export const SCREEN_SOURCES = ['web', 'web-ios']
 export const markerKey = (source) => 'import.' + source
 
 /**
@@ -156,7 +162,7 @@ export function mergeHistory(existing = [], incoming = []) {
  * `device` is the device data (db.methods.getDeviceData). Returns a report; `done: true` when the source had already been imported.
  */
 export async function importOldData({ db, source, payload = {}, device = null, now = 0 }) {
-  if (!SOURCES.includes(source)) throw new Error('readAloud import: unknown source ' + source)
+  if (!SOURCES.includes(source) && !SCREEN_SOURCES.includes(source)) throw new Error('readAloud import: unknown source ' + source)
   const marker = markerKey(source)
   const before = await db.serial(() => db.store.get(COLLECTIONS.readAloud, marker))
   if (before && before.done === true) return { done: true, source }

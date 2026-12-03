@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Security
@@ -257,6 +258,9 @@ final class SystemConnector: CoreConnector {
         case "network":
             let current = path ?? monitor.currentPath
             reply(true, CoreHost.json(SystemConnector.facts(current)))
+        case "saverActive":
+            // The core's saver is running (saver.js). Android's native health check waits for this; iOS has no such check, so it only acknowledges
+            reply(true, "")
         case "flags":
             var flags: [String: Any] = CoreSwitch.all()
             // Not a switch: on iOS the core store is the only database, so access tokens always live in Keychain (db.js tokenStore)
@@ -272,11 +276,12 @@ final class SystemConnector: CoreConnector {
 /// The core switches (the iOS counterpart of CoreSwitch.kt). Default off, except `alwaysOn`. Keys `core.<name>` in UserDefaults; set with
 /// `-core.coreSaver YES` at launch or `defaults write`. Read once per process: freeze() at core start, like Android's load().
 enum CoreSwitch {
-    // coreTts is not here yet: it needs a tts connector on iOS (plan i8)
+    // coreTts is not here yet. coreRead is not a switch: read-aloud is the core's on iOS (ReadAloudConnector.swift), like Android.
     static let names = ["coreSleep", "coreUi", "corePebble", "coreDownload", "coreCast"]
     /// Not switches on iOS: the core is the only owner of these rules (progress saving, session sync and listening time: saver.js;
-    /// resume rewind: player.js). The native copies were removed (2026-11-26), so turning one off would leave no owner.
-    static let alwaysOn = ["coreSaver", "corePlayer"]
+    /// resume rewind: player.js; read-aloud: readAloud.js, answered as coreRead). The native copies were removed (2026-11-26), so turning
+    /// one off would leave no owner. A stored `core.coreRead` value is never read.
+    static let alwaysOn = ["coreSaver", "corePlayer", "coreRead"]
     private static var frozen: [String: Bool]?
 
     static func isOn(_ name: String) -> Bool {
@@ -447,6 +452,244 @@ final class DeviceConnector: CoreConnector {
     }
 }
 
+/// `book.open {localLibraryItemId} | {libraryItemId, serverConnectionConfigId} -> {size, handle}`, `book.read {handle, offset, length}
+/// -> {base64}`, `book.release {handle}`: the bytes of an EPUB for the core's read-aloud (the counterpart of
+/// android/.../core/BookConnector.kt).
+/// - A downloaded book is copied to the caches folder; the copy is deleted at release.
+/// - A server book is downloaded into the caches folder as a read-aloud cache (never the user's downloads). The next open asks the
+///   server with the stored ETag / Last-Modified (a 304 keeps the copy); a changed book replaces it. A download is written to a
+///   `.part` file and moved in only when it is complete. The newest `cacheLimit` books are kept; a book that is open is never removed.
+///   With no network the cached copy is used; without one the open fails with `offlineMessage`.
+/// - The server address and access token come from the native store (`Database`, secure storage); they are sent only in the
+///   Authorization header and are never written to a log or a URL. A 401 answers "unauthorized": the core refreshes the login (book.js)
+///   and asks again.
+final class BookConnector: CoreConnector {
+    static let pieceBytes = 512 * 1024
+    /// The most server books kept in the cache (the newest are kept)
+    static var cacheLimit = 5
+    static let offlineMessage = "The book is not saved on this device for reading, and the server cannot be reached"
+    /// Where the server books are cached (caches/book-server; tests replace it)
+    static var cacheDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("book-server", isDirectory: true)
+    /// The session the server is asked with (tests replace it with a stubbed one)
+    static var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 60
+        return URLSession(configuration: config)
+    }()
+    /// The address and the access token of a server connection, from the native store (nil when the device has no such connection)
+    static var serverConnection: (String) -> (address: String, token: String)? = { id in
+        guard let config = Database.shared.getServerConnectionConfigs().first(where: { $0.id == id }), !config.address.isEmpty else { return nil }
+        return (config.address, config.token)
+    }
+
+    private struct BookError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// A file of the cache and what the server said about it
+    private struct Cached: Codable {
+        var etag: String?
+        var lastModified: String?
+    }
+
+    private struct Handle {
+        let file: URL
+        /// A server book stays in the cache; a downloaded book's copy is deleted at release
+        let keep: Bool
+    }
+
+    private let queue = DispatchQueue(label: "abs.core.book")
+    private var handles: [String: Handle] = [:]
+    /// One server download at a time: two opens of the same book must not write the same file
+    private static let serverLock = NSLock()
+
+    /// How many bytes a read returns: the request capped at `pieceBytes` and at the end of the book. Never negative.
+    static func pieceLength(requested: Int, offset: Int, size: Int) -> Int {
+        let wanted = min(max(requested, 0), pieceBytes)
+        return min(wanted, max(size - offset, 0))
+    }
+
+    /// One piece of the file from `offset`, bounded by `pieceLength`. An offset outside the file is an error.
+    static func readPiece(file: URL, offset: Int, requested: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let size = Int(try handle.seekToEnd())
+        guard offset >= 0 && offset <= size else { throw BookError(message: "The offset is outside the book") }
+        try handle.seek(toOffset: UInt64(offset))
+        return try handle.read(upToCount: pieceLength(requested: requested, offset: offset, size: size)) ?? Data()
+    }
+
+    func call(_ method: String, _ args: [String: Any], reply: @escaping (Bool, String) -> Void) {
+        switch method {
+        case "open":
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let book: Handle
+                    if let id = args["localLibraryItemId"] as? String, !id.isEmpty {
+                        book = Handle(file: try self.copyLocal(id), keep: false)
+                    } else if let id = args["libraryItemId"] as? String, let config = args["serverConnectionConfigId"] as? String {
+                        let inUse = self.queue.sync { self.handles.values.map { $0.file } }
+                        book = Handle(file: try BookConnector.serverBook(libraryItemId: id, serverConnectionConfigId: config, inUse: inUse), keep: true)
+                    } else {
+                        throw BookError(message: "book.open needs a downloaded book or a server book")
+                    }
+                    let size = ((try FileManager.default.attributesOfItem(atPath: book.file.path)[.size]) as? NSNumber)?.intValue ?? 0
+                    let handle = UUID().uuidString
+                    self.queue.sync { self.handles[handle] = book }
+                    reply(true, CoreHost.json(["size": size, "handle": handle]))
+                } catch {
+                    reply(false, error.localizedDescription)
+                }
+            }
+        case "read":
+            let handle = (args["handle"] as? String) ?? ""
+            let offset = (args["offset"] as? NSNumber)?.intValue ?? -1
+            let length = (args["length"] as? NSNumber)?.intValue ?? 0
+            guard let file = queue.sync(execute: { handles[handle]?.file }) else { return reply(false, "No such book handle") }
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let piece = try BookConnector.readPiece(file: file, offset: offset, requested: length)
+                    reply(true, CoreHost.json(["base64": piece.base64EncodedString()]))
+                } catch {
+                    reply(false, error.localizedDescription)
+                }
+            }
+        case "release":
+            let handle = (args["handle"] as? String) ?? ""
+            if let book = queue.sync(execute: { handles.removeValue(forKey: handle) }), !book.keep {
+                try? FileManager.default.removeItem(at: book.file)
+            }
+            reply(true, "")
+        default:
+            reply(false, "unknown book.\(method)")
+        }
+    }
+
+    /// The downloaded EPUB of a local item, copied to the caches folder (the file the core reads in pieces)
+    private func copyLocal(_ localLibraryItemId: String) throws -> URL {
+        guard let item = Database.shared.getLocalLibraryItem(localLibraryItemId: localLibraryItemId) else {
+            throw BookError(message: "The downloaded book is gone")
+        }
+        guard let epub = item.localFiles.first(where: { $0.mimeType == "application/epub+zip" }) else {
+            throw BookError(message: "The downloaded EPUB is gone")
+        }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let target = caches.appendingPathComponent("book-\(UUID().uuidString).epub")
+        try FileManager.default.copyItem(at: epub.contentPath, to: target)
+        return target
+    }
+
+    // MARK: - Server books (the read-aloud cache)
+
+    /// The cached copy of a server book, downloaded or refreshed first when the server has a newer one. Returns the file to read.
+    static func serverBook(libraryItemId: String, serverConnectionConfigId: String, inUse: [URL] = []) throws -> URL {
+        guard libraryItemId.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else {
+            throw BookError(message: "Not a library item id")
+        }
+        serverLock.lock()
+        defer { serverLock.unlock() }
+        let dir = cacheDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let name = cacheName(serverConnectionConfigId: serverConnectionConfigId, libraryItemId: libraryItemId)
+        let file = dir.appendingPathComponent(name + ".epub")
+        let part = dir.appendingPathComponent(name + ".epub.part")
+        let meta = dir.appendingPathComponent(name + ".json")
+        let haveCopy = FileManager.default.fileExists(atPath: file.path)
+        let cached = haveCopy ? (try? JSONDecoder().decode(Cached.self, from: Data(contentsOf: meta))) : nil
+        try? FileManager.default.removeItem(at: part)
+
+        guard let server = serverConnection(serverConnectionConfigId) else { throw BookError(message: "No server connection") }
+        guard !server.token.isEmpty else { throw BookError(message: "No access token for this server") }
+        guard let url = URL(string: server.address + "/api/items/\(libraryItemId)/ebook") else { throw BookError(message: "Bad server address") }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(server.token)", forHTTPHeaderField: "Authorization")
+        if haveCopy, let cached = cached {
+            if let etag = cached.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+            else if let modified = cached.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
+        }
+
+        // The answer comes back on the session's own queue; this thread waits for it (the caller is a utility queue)
+        var outcome: (status: Int, headers: [String: String], expected: Int64, error: Error?) = (0, [:], -1, nil)
+        let wait = DispatchSemaphore(value: 0)
+        session.downloadTask(with: request) { tempURL, response, error in
+            defer { wait.signal() }
+            guard let http = response as? HTTPURLResponse else {
+                outcome.error = error ?? URLError(.badServerResponse)
+                return
+            }
+            var headers: [String: String] = [:]
+            for (k, v) in http.allHeaderFields { headers["\(k)".lowercased()] = "\(v)" }
+            outcome = (http.statusCode, headers, http.expectedContentLength, error)
+            // Written to .part here: the system deletes its temporary file when this closure returns
+            if (200..<300).contains(http.statusCode), let tempURL = tempURL {
+                try? FileManager.default.removeItem(at: part)
+                try? FileManager.default.moveItem(at: tempURL, to: part)
+            }
+        }.resume()
+        wait.wait()
+
+        if let error = outcome.error {
+            // No network: the copy on the device is used when there is one. Otherwise the core gets the reason
+            if haveCopy { touch(file); return file }
+            if (error as NSError).domain == NSURLErrorDomain { throw BookError(message: offlineMessage) }
+            throw BookError(message: "The book could not be downloaded")
+        }
+        switch outcome.status {
+        case 304 where haveCopy:
+            touch(file)
+            return file
+        case 401:
+            throw BookError(message: "unauthorized")
+        case 200..<300:
+            let size = ((try? FileManager.default.attributesOfItem(atPath: part.path))?[.size] as? NSNumber)?.int64Value ?? -1
+            guard size > 0, outcome.expected < 0 || size == outcome.expected else {
+                try? FileManager.default.removeItem(at: part)
+                throw BookError(message: "The download was incomplete")
+            }
+            // Replace the copy only now that the new one is whole. The metadata follows it
+            try? FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(at: part, to: file)
+            let fresh = Cached(etag: outcome.headers["etag"], lastModified: outcome.headers["last-modified"])
+            try? JSONEncoder().encode(fresh).write(to: meta, options: .atomic)
+            evict(keeping: file, inUse: inUse)
+            return file
+        default:
+            throw BookError(message: "The server answered \(outcome.status)")
+        }
+    }
+
+    /// The cache file name of a server book: a hash of the connection and the item (the ids are not written as file names)
+    static func cacheName(serverConnectionConfigId: String, libraryItemId: String) -> String {
+        let digest = SHA256.hash(data: Data("\(serverConnectionConfigId)\n\(libraryItemId)".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Marks a copy as used now, so the newest-used copies are the ones kept
+    private static func touch(_ file: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+    }
+
+    /// Keeps the newest `cacheLimit` server books. Never removes `keeping`, nor a book in `inUse` (open now)
+    private static func evict(keeping: URL, inUse: [URL]) {
+        let dir = cacheDirectory
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        let books = names.filter { $0.hasSuffix(".epub") }.map { dir.appendingPathComponent($0) }
+        let newestFirst = books.sorted { a, b in
+            let ma = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let mb = (try? b.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return ma > mb
+        }
+        var kept = 0
+        for book in newestFirst {
+            if book == keeping || inUse.contains(book) || kept < cacheLimit { kept += 1; continue }
+            try? FileManager.default.removeItem(at: book)
+            try? FileManager.default.removeItem(at: book.deletingPathExtension().appendingPathExtension("json"))
+        }
+    }
+}
+
 /// `wake` (alarms) is not on iOS yet: it answers as a failure so the core knows.
 final class UnsupportedConnector: CoreConnector {
     let name: String
@@ -472,5 +715,8 @@ enum CoreConnectors {
         host.register("player", PlayerConnector.shared)
         host.register("sensor", SensorConnector.shared)
         host.register("feedback", FeedbackConnector())
+        host.register("readAloud", ReadAloudConnector.shared)
+        host.register("tts", TtsConnector())
+        host.register("book", BookConnector())
     }
 }

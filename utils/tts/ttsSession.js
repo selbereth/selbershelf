@@ -1,5 +1,5 @@
 import ePub from 'epubjs'
-import { AbsTts, AbsAudioPlayer } from '@/plugins/capacitor'
+import { AbsTts } from '@/plugins/capacitor'
 // The namespace, not a named import: the hidden headless page's shim does not export onCore
 import * as Capacitor from '@/plugins/capacitor'
 import { sentenceStream, earlierSections } from '../core/modules/ttsSentences'
@@ -405,8 +405,6 @@ class TtsSession {
     if (this.active && !this.store.state.tts.restored) await this.stop()
     this.bookFromReader = bookFromReader
     this.dropPreview(book)
-    // Only one thing owns playback. Android pauses the audiobook natively when read aloud starts; iOS needs telling
-    if (this.app?.$platform === 'ios') await AbsAudioPlayer.pausePlayer?.().catch(() => {})
     const { libraryItem, localLibraryItem } = meta
     const metadata = book.packaging?.metadata || {}
     this.book = book
@@ -430,7 +428,7 @@ class TtsSession {
     document.addEventListener('visibilitychange', this.onVisibility)
     this.nativeListeners = [
       await AbsTts.addListener('sentence', (data) => this.onSentence(data)),
-      // iOS reports the length of the word, Android where it ends
+      // The native side reports where the word ends
       await AbsTts.addListener('word', (data) => this.store.commit('tts/setWord', { id: data.id, start: data.start, end: data.end ?? data.start + data.length })),
       await AbsTts.addListener('state', (data) => {
         this.store.commit('tts/setPlaying', data.playing)

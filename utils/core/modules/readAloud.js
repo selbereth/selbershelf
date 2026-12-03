@@ -3,9 +3,9 @@
  * The core decides the session, the sentence list, the cursor, the position, the percent, the speed, the chapters, the seeks, the
  * history and what is saved.
  *
- * The flag `system.flags` {coreRead} turns the module on. Android always answers it on (no switch); iOS and the browser do not, so with it
- * off every method answers {off: true}, nothing is sent to native and nothing is saved, and the screen's own read-aloud
- * (utils/tts/ttsSession.js) runs there. With it on, the Pebble watch's read-aloud primitives are this module too (modules/pebble.js
+ * The flag `system.flags` {coreRead} turns the module on. Android and iOS always answer it on (no switch, CoreSwitch.READ_ALOUD_IN_CORE
+ * and CoreSwitch.alwaysOn). The browser does not, so with it off every method answers {off: true}, nothing is sent to native and nothing
+ * is saved, and the screen's own read-aloud (utils/tts/ttsSession.js) runs there. With it on, the Pebble watch's read-aloud primitives are this module too (modules/pebble.js
  * readAloudTts: the snapshot, play/pause, skips, speed, start and resume), so the watch never reaches the native snapshot or a hidden page.
  *
  * NATIVE CONTRACT (implemented in android/.../core/ReadAloudConnector.kt and the TtsService queue; the events are ReadAloudEvents).
@@ -1545,7 +1545,18 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   /** Imports one source (inside runImport). The device data gives the signed-in account; nothing is written for another one */
   async function importOld({ source, payload }) {
     const device = db.methods && db.methods.getDeviceData ? await db.methods.getDeviceData({}) : null
-    return importOldData({ db, source, payload: payload || {}, device, now: now() })
+    const report = await importOldData({ db, source, payload: payload || {}, device, now: now() })
+    // The import can run after restore() (the screen sends it at its start): the speed it wrote is the one in use from now on
+    if (report.rate) await adoptSavedRate()
+    return report
+  }
+
+  /** The saved speed (store readAloud/rate) becomes the speed of the live session, when it has one (a paused one is not playing) */
+  async function adoptSavedRate() {
+    const saved = await db.serial(() => db.store.get(COLLECTIONS.readAloud, RATE_KEY))
+    if (!saved || !(saved.rate > 0)) return
+    rate = saved.rate
+    if (S) S.rate = rate
   }
 
   /** The Android native values (TtsSnapshot.session, ReadAloudPrefs.savedRate). Both reads must answer, or nothing is marked and the next start tries again */
@@ -1603,6 +1614,9 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', coverPath: rec.coverPath || null, voiceId: rec.voiceId || null, lang: rec.lang || null },
       { cfi: rec.cfi, spine, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0, chapters, chapterIndex, range: { index: chapterIndex, start: rec.chapterStart || 0, end: rec.chapterEnd || 0 } }
     )
+    // The record was saved while the session played; the restored session is paused (S.playing is false), so the record says so too.
+    // Only the flag changes: the place and the time stay as they were saved
+    if (rec.playing) await db.serial(() => db.store.put(COLLECTIONS.readAloud, KEY, { ...rec, playing: false }))
     return stateOf()
   }
 

@@ -283,7 +283,7 @@ await test('history comes from the core: the reader reads it and marks jumps the
   assert.deepStrictEqual(mark.args, { itemId: 's1', name: 'Jump', cfi: 'epubcfi(/6/9)', progress: 0.3 })
 })
 
-await test('Android has the core as the owner, with no switch to ask; iOS and the browser keep the screen session', async () => {
+await test('Android and iOS have the core as the owner, with no switch to ask; the browser keeps the screen session', async () => {
   resetReadAloudChoice()
   const android = makeCore({})
   assert.strictEqual(await chooseReadAloud({ platform: 'android', callCore: android.callCore, onCore: android.onCore }), true)
@@ -291,12 +291,14 @@ await test('Android has the core as the owner, with no switch to ask; iOS and th
   assert.ok(!android.calls.some((c) => c.method === 'readAloud.switch'), 'the switch is not asked any more')
   resetReadAloudChoice()
   const ios = makeCore({})
-  assert.strictEqual(await chooseReadAloud({ platform: 'ios', callCore: ios.callCore, onCore: ios.onCore }), false)
-  assert.strictEqual(usesCore(), false)
+  assert.strictEqual(await chooseReadAloud({ platform: 'ios', callCore: ios.callCore, onCore: ios.onCore }), true)
+  assert.strictEqual(usesCore(), true)
+  assert.ok(!ios.calls.some((c) => c.method === 'readAloud.switch'), 'iOS does not ask the switch either')
   resetReadAloudChoice()
   const web = makeCore({})
   assert.strictEqual(await chooseReadAloud({ platform: 'web', callCore: web.callCore, onCore: web.onCore }), false)
-  assert.ok(web.calls.length === 0 && ios.calls.length === 0, 'no core call on iOS or the browser')
+  assert.strictEqual(usesCore(), false)
+  assert.ok(web.calls.length === 0, 'no core call in the browser')
 })
 
 await test('a word of the sentence being read reaches the store; a clear (id null) clears it; a word of another sentence is dropped', async () => {

@@ -35,10 +35,11 @@ export function readOldWebValues(storage = globalThis.localStorage) {
 
 /**
  * Asks the core whether the screen's values were handed over already; if not, sends them (once). The core marks the source done.
- * @param {{ callCore: Function, storage?: Storage }} deps
+ * `source` is 'web' on Android and 'web-ios' on iOS (the core keeps a marker for each; see SCREEN_SOURCES in readAloudImport.js).
+ * @param {{ callCore: Function, storage?: Storage, source?: string }} deps
  */
-export async function importOldReadAloud({ callCore, storage = globalThis.localStorage }) {
-  const done = await callCore('readAloud.importDone', { source: 'web' })
+export async function importOldReadAloud({ callCore, storage = globalThis.localStorage, source = 'web' }) {
+  const done = await callCore('readAloud.importDone', { source })
   if (done && done.done === true) return { done: true }
-  return callCore('readAloud.importOld', { source: 'web', ...readOldWebValues(storage) })
+  return callCore('readAloud.importOld', { source, ...readOldWebValues(storage) })
 }

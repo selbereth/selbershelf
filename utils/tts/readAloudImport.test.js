@@ -101,4 +101,19 @@ await test('the screen sends the values once: the core is asked first, and a don
   assert.deepStrictEqual(calls.map((c) => c.method), ['readAloud.importDone'], 'the values are not read or sent again')
 })
 
+await test('iOS sends its own source: an earlier done mark for web does not stop it, and the values go out as web-ios', async () => {
+  const s = fakeStorage({ ttsLastSession: JSON.stringify(lastSession), ttsRate: '1.7' })
+  const calls = []
+  const callCore = async (method, args) => {
+    calls.push({ method, args })
+    if (method === 'readAloud.importDone') return { done: args.source === 'web' ? true : false }
+    return { session: 'written', rate: true, history: 0 }
+  }
+  await importOldReadAloud({ callCore, storage: s, source: 'web-ios' })
+  assert.deepStrictEqual(calls.map((c) => c.method), ['readAloud.importDone', 'readAloud.importOld'])
+  assert.strictEqual(calls[0].args.source, 'web-ios')
+  assert.strictEqual(calls[1].args.source, 'web-ios')
+  assert.strictEqual(calls[1].args.rate, 1.7)
+})
+
 console.log(`readAloudImport (screen): ${passed} ok`)

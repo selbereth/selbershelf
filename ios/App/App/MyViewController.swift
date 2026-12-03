@@ -14,6 +14,9 @@ class MyViewController: CAPBridgeViewController {
         super.viewDidLoad()
 
         // Do any additional setup after loading the view.
+        #if DEBUG
+        CoreDebugCommands.webView = self.webView
+        #endif
     }
     
     override var canBecomeFirstResponder: Bool { true }
@@ -38,7 +41,6 @@ class MyViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(AbsDownloader())
         bridge?.registerPluginInstance(AbsFileSystem())
         bridge?.registerPluginInstance(AbsLogger())
-        bridge?.registerPluginInstance(AbsTts())
         bridge?.registerPluginInstance(AbsCorePlugin())
     }
     

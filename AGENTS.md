@@ -31,15 +31,17 @@ Both web views handle a crashed renderer: `MainActivity.kt` (`onRenderProcessGon
 
 **iOS**: `ios/App/App/core/CoreHost.swift` runs the same bundle in JavaScriptCore (`public/core-ios/bundle.js`, built by `npm run build:core-ios`
 into the ignored `dist/`). Registered connectors (`CoreConnectors.swift`, the list near the end): `http`, `store`, `secure`, `system`, `timer`,
-`ui`, `files`, `device`, `wake` (a stub that answers "not on iOS yet"), `player`, `sensor`, `feedback`. No `tts`, `readAloud` or `pebble` connector.
+`ui`, `files`, `device`, `wake` (a stub that answers "not on iOS yet"), `player`, `sensor`, `feedback`, `readAloud` (`ReadAloudConnector.swift`,
+the speech on AVSpeechSynthesizer), `tts` (only `pause`, for the sleep timer). No `pebble` connector.
 
 **Modules** (`utils/core/modules/`): `saver` (progress saving, listening time), `progress`, `sync`, `db` + `dbRules`, `api`, `server`, `tick`,
 `sleep`, `tts`, `ttsChunks`, `ttsSentences`, `ttsProgress`, `readAloud` + `ebookSentences`, `downloads`, `player`, `cast`, `pebble`, `oldData`,
 `diagnostics`, `book`.
 
 **Screens call the core** through `plugins/capacitor/AbsCore.js`: `callCore(method, args)` and `onCore(handler)`. `readAloud.js` `serveUi()`
-(line ~1048) registers the `readAloud.*` commands the screen uses. Where the core does not own read-aloud (iOS and the browser: no `coreRead`
-flag in `system.flags`) every one answers `{off: true}` and the screen keeps its own read-aloud (`utils/tts/ttsSession.js`).
+(line ~1048) registers the `readAloud.*` commands the screen uses. Android and iOS always own read-aloud (`coreRead` is answered true in
+`system.flags`, no switch). The browser build does not answer it: every command answers `{off: true}` and the browser keeps its own
+read-aloud (`utils/tts/ttsSession.js`).
 
 ## Adding a feature
 
@@ -74,28 +76,39 @@ does not seek back while the switch is on, so the seek is not done twice.
 | `corePlayer` | on | auto-rewind after a pause (`player.js`) | `PlayerListener.kt` |
 | `coreTts` | on | read-aloud sleep timer (`tts.js`) | `TtsService.kt` |
 | `coreCast` | **off** | Cast player switch and device volume (`cast.js`) | Kotlin. Off on purpose: `CoreSwitch.kt` says the switch must be done before `preparePlayer` goes on, and the player switch is answered asynchronously |
-| `coreRead` | not a switch | read-aloud (`readAloud.js`) is always the core's on Android (`CoreSwitch.READ_ALOUD_IN_CORE`, reported as `coreRead: true` in `system.flags`). A stored `coreRead` override is ignored. iOS and the browser do not report it and keep `utils/tts/ttsSession.js` | (removed on Android) |
+| `coreRead` | not a switch | read-aloud (`readAloud.js`) is always the core's on Android and iOS (Android `CoreSwitch.READ_ALOUD_IN_CORE`, iOS `CoreSwitch.alwaysOn`; both report `coreRead: true` in `system.flags`). A stored `coreRead` override is ignored. The browser does not report it and keeps `utils/tts/ttsSession.js` | (removed on Android and iOS) |
 
-`coreRead` is the only flag that is not a switch: iOS and the browser do not answer it. On Android the watch's logic runs in the core always
+`coreRead` is the only flag that is not a switch: Android and iOS answer it true, the browser does not. On Android the watch's logic runs in the core always
 (`PebbleHost.call` routes to `CorePebble`), so `corePebble` no longer chooses there.
 
 **iOS** (`CoreConnectors.swift`, `CoreSwitch`): `core.<name>` in UserDefaults, default off, read once per process (`freeze()`). Switchable:
-`coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`. Always on, not switches: `coreSaver`, `corePlayer`. No `coreTts` or `coreRead`.
+`coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`. Always on, not switches: `coreSaver`, `corePlayer`, `coreRead`. No `coreTts`.
+A stored `core.coreRead` value is never read (the key is gone from `CoreSwitch.names`), so a fresh install uses the core read-aloud.
 
 ## Not in the core yet (do not assume the migration is finished)
 
-- **Read-aloud (EPUB) on iOS and in the browser runs the old JS path**: `utils/tts/ttsSession.js`, `plugins/capacitor/AbsTts.js`, and on iOS
-  `ios/App/App/plugins/AbsTts.swift`. Android has no old path any more (the Kotlin sentence store, the hidden page and the `AbsTts` plugin are deleted).
-  `readAloud.js` is the core's; on iOS it is not yet (no connector there).
+- **Read-aloud (EPUB) in the browser runs the old JS path**: `utils/tts/ttsSession.js` and `plugins/capacitor/AbsTts.js` (its web stub) are
+  the browser build's only read-aloud (`ReadAloudText.vue` falls back to its `AbsTts` web stub there). Android and iOS have no old path any
+  more: the Kotlin sentence store, the hidden page, the Kotlin `AbsTts` plugin and the iOS `AbsTts.swift` plugin are deleted.
+  Not answered on iOS: `tts.getSnapshot` and `tts.getRate` (so the core's native import waits, and marks nothing done), `tts.updateSnapshot`,
+  and `readAloud/rate` (a speed change made outside the app does not reach the core; iOS has no native speed control).
 - **Hidden pages**: `pebble-hub` (`PebbleHost.kt`, `utils/pebble/entry.js`) is no longer reached on Android (the watch runs in the core there, see the
   table above). Its code is kept until the owner decides; its tts primitives are gone, so the page has no read-aloud.
 - **Progress writes outside the core**: `utils/ownership-allowlist.json` lists 19 groups (27 lines), each with a reason: the readers (`EpubReader`,
   `PdfReader`, `ComicReader`), `ItemMoreMenuModal`, the podcast episode rows and page, `plugins/db.js`, `utils/ebookProgress.js`,
   `utils/tts/ttsSession.js`, and native `MediaProgressSyncer.kt`, `DbManager.kt`, `AudioPrimitives.kt`, iOS `AbsDatabase.swift`.
   The list only shrinks.
-- **iOS**: the switches above are off unless set. No read-aloud and no watch on iOS (no `tts`, `readAloud` or `pebble` connector). EPUB reading
+- **iOS**: the switches above are off unless set. Read-aloud is the core's (no switch). No watch on iOS (no `pebble` connector). EPUB reading
   is not offered (`entry.js`: the iOS core has no document to load the bundle).
-- **Old paths still in use**: the iOS and browser read-aloud JS above, and the `pebble-hub` page code. Do not add to them.
+- **iOS read-aloud import**: the screen hands the old WebView values (`ttsLastSession`, `ttsRate`, `ebookHistory-*`) to the core with source
+  `web-ios` (its own marker, so a `web` marker left by an earlier build does not stop it). The core never overwrites newer core data: the
+  session only when the core's is older or missing, the speed only when the core has none (and the live session takes it at once), the history merged.
+- **iOS server books for read-aloud** (`BookConnector.serverBook`): a server book is downloaded to `caches/book-server` (not the user's
+  downloads). Reused on the next open (`If-None-Match` / `If-Modified-Since`, a 304 keeps the copy), replaced when the server file changed,
+  written to `.part` and moved in only when complete, the newest 5 kept (a book open is never removed). Offline: the copy is used, or the open
+  fails with "not saved on this device". A 401 answers `unauthorized`; the core refreshes the login (`book.js`) and asks again. Tokens are
+  sent in the header only and never logged.
+- **Old paths still in use**: the browser's read-aloud JS above, and the `pebble-hub` page code. Do not add to them.
 
 Do not add logic to an old path. If one must change, say why in the commit message and in the report.
 
@@ -172,7 +185,7 @@ The meaning of every message is in `utils/pebble/protocol.js` (keys, commands, s
   `messageKeys`), the command and state numbers (`protocol.js` `CMD` and `STATE`, and the `CMD_*`/`STATE_*` defines in the watch `src/c/main.c`),
   and the Android app ids (the watch `companionApp.android.apps`, debug id first).
 - Chapter skip (commands 10 and 11) and volume boost (12 up, 13 down, 5 dB steps, 0 to 40): the hub (`hub.js`) decides; the audiobook seeks
-  the player, read aloud goes to the core session (on Android; iOS and the browser use `ttsSession`). The boost is the device setting
+  the player, read aloud goes to the core session (on Android; the browser uses `ttsSession`). The boost is the device setting
   `volumeBoost` in the core db. Tested in `utils/core/pebble.test.js` and `utils/pebble/regression.test.js`.
 - Try the phone side without a watch: `adb shell am broadcast -n <pkg>/com.audiobookshelf.app.pebble.PebbleDebugReceiver --ei command <n>`
   (0 hello, 1 play or pause, 2 skip ahead, 3 skip back, 4 and 5 volume, 6 and 7 speed, 8 browse, 9 start a book, 10 and 11 chapter,

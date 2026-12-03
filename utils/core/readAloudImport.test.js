@@ -309,6 +309,22 @@ await test('the screen command: readAloud.importDone answers the marker, readAlo
   assert.strictEqual((await t.handlers.get('core/readAloud.importDone')({ source: 'web' })).done, true)
 })
 
+await test('iOS: an earlier done mark for web does not stop the web-ios import, and the imported speed is the live one', async () => {
+  // A build before this one may have marked 'web' done (the old path was live then): iOS has its own marker, so it still imports
+  const t = await harness({ coreRead: true, seed: { [R + '/' + markerKey('web')]: { done: true, at: 1 } }, native: { session: null, rate: 0 } })
+  assert.strictEqual(t.mod.state().rate, 1, 'no speed yet')
+  const r = await t.handlers.get('core/readAloud.importOld')({ source: 'web-ios', session: oldSession({ savedAt: 1_700_000_300_000 }), rate: 1.6, history: {} })
+  assert.strictEqual(r.session, 'written')
+  assert.strictEqual(t.dbx.data.get(R + '/' + IMPORT_RATE_KEY).rate, 1.6)
+  assert.strictEqual(t.mod.state().rate, 1.6, 'the live speed is the imported one')
+  assert.strictEqual(t.dbx.data.get(R + '/' + markerKey('web-ios')).done, true)
+  assert.strictEqual((await t.handlers.get('core/readAloud.importDone')({ source: 'web-ios' })).done, true)
+  // A newer core speed is kept: the second source does not overwrite it
+  t.dbx.data.set(R + '/' + IMPORT_RATE_KEY, { rate: 2 })
+  await t.handlers.get('core/readAloud.importOld')({ source: 'web', session: null, rate: 0.5, history: {} })
+  assert.strictEqual(t.dbx.data.get(R + '/' + IMPORT_RATE_KEY).rate, 2)
+})
+
 await test('an upgrade from the switch (the core owned read-aloud before): the old native values are not read, both sources are marked done, nothing is written', async () => {
   const session = JSON.stringify(oldSession({ savedAt: 1_700_000_100_000 }))
   const t = await harness({ coreRead: true, coreReadBefore: true, native: { session, rate: 1.25 } })

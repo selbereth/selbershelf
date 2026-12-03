@@ -1,7 +1,7 @@
 /**
  * The read-aloud session the screens use. Two owners have the same interface: ttsSession.js (the screen's own session, the old JS
- * path, still used on iOS and in the browser) and coreSession.js (the core). The choice is made once, at start (plugins/core.client.js
- * calls chooseReadAloud): Android always has the core (its read-aloud is the core's, there is no switch); the others keep ttsSession.js.
+ * path, kept only for the browser/web build) and coreSession.js (the core, on Android and iOS). The choice is made once, at start
+ * (plugins/core.client.js calls chooseReadAloud): native platforms always have the core, there is no switch.
  */
 import legacy from './ttsSession'
 import { createCoreSession } from './coreSession'
@@ -66,15 +66,15 @@ export function resetReadAloudChoice() {
 }
 
 /**
- * Makes the core the owner on Android. Elsewhere (iOS, the browser) the screen keeps its own session until the core has read-aloud there.
+ * Makes the core the owner on Android and iOS. The browser/web build keeps the screen's own session (ttsSession.js).
  * @param {{ platform: string, callCore: Function, onCore: Function, log?: Function }} deps
  * @returns {Promise<boolean>} true when the core owns read-aloud
  */
 export async function chooseReadAloud({ platform, callCore, onCore, log = () => {} }) {
   if (chosen) return current !== legacy
   chosen = true
-  if (platform !== 'android') {
-    log('readAloud: ' + platform + ' keeps the screen session (the core does not own read-aloud there yet)')
+  if (platform !== 'android' && platform !== 'ios') {
+    log('readAloud: ' + platform + ' keeps the screen session (the browser build has no core read-aloud)')
     return false
   }
   current = createCoreSession({ callCore, onCore, log })
