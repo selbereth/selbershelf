@@ -18,7 +18,7 @@ export default async function ({ store }) {
   if (platform !== 'android' && platform !== 'ios') return
   const result = await startUiClient({ callCore, onCore, commit: (mutation, payload) => store.commit(mutation, payload) })
   // Read-aloud: the core owns it only when its switch (coreRead) is on; else the screen's own session, as before. Before the layout mounts
-  await chooseReadAloud({ callCore, onCore, log: (m) => console.log('[readAloud] ' + m) })
+  await chooseReadAloud({ callCore, onCore, platform, log: (m) => console.log('[readAloud] ' + m) })
   // The old read-aloud values of the WebView (session, speed, history) go to the core once. Not awaited: the app does not wait for it
   importOldReadAloud({ callCore }).catch((e) => console.log('[readAloud] import of the old data failed: ' + e))
   window.__coreUiStart = { helloAttempts: result.helloAttempts, hello: !!result.hello, cleaned: !!result.cleaned, mirror: result.mirror } // read by the iOS DEBUG probe

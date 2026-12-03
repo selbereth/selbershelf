@@ -8,6 +8,13 @@ import { createCoreSession } from './coreSession'
 
 export { ebookMeta, locationsKnown } from './ttsSession'
 
+/**
+ * iOS uses the core read-aloud only when this is true. A code constant for now, not a user toggle: it stays false until a simulator
+ * run proves playback end to end (ios ReadAloudConnector.swift; the core switch coreRead is read from UserDefaults core.coreRead).
+ * Android is not affected: its screen asks the core switch as before.
+ */
+export const IOS_USES_CORE_READ_ALOUD = false
+
 let current = legacy
 let chosen = false
 
@@ -67,12 +74,17 @@ export function resetReadAloudChoice() {
 
 /**
  * Asks the core for the switch and, when it is on, makes the core the owner. Any failure (no core, no answer) keeps the old path.
- * @param {{ callCore: Function, onCore: Function, log?: Function, timeoutMs?: number }} deps
+ * @param {{ callCore: Function, onCore: Function, log?: Function, timeoutMs?: number, platform?: string, iosUsesCore?: boolean }} deps
+ *   platform 'ios' keeps the old path unless iosUsesCore (default IOS_USES_CORE_READ_ALOUD) is true
  * @returns {Promise<boolean>} true when the core owns read-aloud
  */
-export async function chooseReadAloud({ callCore, onCore, log = () => {}, timeoutMs = 5000 }) {
+export async function chooseReadAloud({ callCore, onCore, log = () => {}, timeoutMs = 5000, platform = '', iosUsesCore = IOS_USES_CORE_READ_ALOUD }) {
   if (chosen) return current !== legacy
   chosen = true
+  if (platform === 'ios' && !iosUsesCore) {
+    log('readAloud: iOS keeps its own read-aloud (IOS_USES_CORE_READ_ALOUD is off)')
+    return false
+  }
   try {
     const answer = await Promise.race([
       callCore('readAloud.switch', {}, timeoutMs),

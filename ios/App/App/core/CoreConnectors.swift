@@ -272,8 +272,9 @@ final class SystemConnector: CoreConnector {
 /// The core switches (the iOS counterpart of CoreSwitch.kt). Default off, except `alwaysOn`. Keys `core.<name>` in UserDefaults; set with
 /// `-core.coreSaver YES` at launch or `defaults write`. Read once per process: freeze() at core start, like Android's load().
 enum CoreSwitch {
-    // coreTts is not here yet: it needs a tts connector on iOS (plan i8)
-    static let names = ["coreSleep", "coreUi", "corePebble", "coreDownload", "coreCast"]
+    // coreTts is not here yet. coreRead (read-aloud in the core, ReadAloudConnector.swift) is off by default; the screen also has
+    // its own constant (utils/tts/readAloudSession.js IOS_USES_CORE_READ_ALOUD) that must be on before the core is used on iOS
+    static let names = ["coreSleep", "coreUi", "corePebble", "coreDownload", "coreCast", "coreRead"]
     /// Not switches on iOS: the core is the only owner of these rules (progress saving, session sync and listening time: saver.js;
     /// resume rewind: player.js). The native copies were removed (2026-11-26), so turning one off would leave no owner.
     static let alwaysOn = ["coreSaver", "corePlayer"]
@@ -472,5 +473,7 @@ enum CoreConnectors {
         host.register("player", PlayerConnector.shared)
         host.register("sensor", SensorConnector.shared)
         host.register("feedback", FeedbackConnector())
+        host.register("readAloud", ReadAloudConnector.shared)
+        host.register("tts", TtsConnector())
     }
 }

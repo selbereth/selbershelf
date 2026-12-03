@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5A0E0A1B00000000000000A2 /* ReadAloudQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0E0A1B00000000000000A1 /* ReadAloudQueue.swift */; };
+		5A0E0A1B00000000000000A4 /* ReadAloudEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0E0A1B00000000000000A3 /* ReadAloudEngine.swift */; };
+		5A0E0A1B00000000000000A6 /* ReadAloudConnector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0E0A1B00000000000000A5 /* ReadAloudConnector.swift */; };
+		5A0E0A1B00000000000000A8 /* TtsConnector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0E0A1B00000000000000A7 /* TtsConnector.swift */; };
+		5A0E0A1B00000000000000AA /* ReadAloudQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0E0A1B00000000000000A9 /* ReadAloudQueueTests.swift */; };
 		13F047ECA106E35406CB928E /* CoreHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0171478A3F7A624B8FC6294 /* CoreHost.swift */; };
 		1677DFBC008EFE3A16313F91 /* PlayerConnector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5229451CD624831EE6EBA25B /* PlayerConnector.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
@@ -91,6 +96,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		5A0E0A1B00000000000000A1 /* ReadAloudQueue.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReadAloudQueue.swift; sourceTree = "<group>"; };
+		5A0E0A1B00000000000000A3 /* ReadAloudEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReadAloudEngine.swift; sourceTree = "<group>"; };
+		5A0E0A1B00000000000000A5 /* ReadAloudConnector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReadAloudConnector.swift; sourceTree = "<group>"; };
+		5A0E0A1B00000000000000A7 /* TtsConnector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TtsConnector.swift; sourceTree = "<group>"; };
+		5A0E0A1B00000000000000A9 /* ReadAloudQueueTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReadAloudQueueTests.swift; sourceTree = "<group>"; };
 		0F3B6387D0FDAE54C54B835E /* Pods-AudiobookshelfUnitTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AudiobookshelfUnitTests.release.xcconfig"; path = "Target Support Files/Pods-AudiobookshelfUnitTests/Pods-AudiobookshelfUnitTests.release.xcconfig"; sourceTree = "<group>"; };
 		10E7CBCE18B9BB8BE32959EB /* ApiClientRefreshTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ApiClientRefreshTests.swift; sourceTree = "<group>"; };
 		EB0E0B00C0DE000000000001 /* EbookCoreBundleTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EbookCoreBundleTests.swift; sourceTree = "<group>"; };
@@ -197,6 +207,7 @@
 			children = (
 				10E7CBCE18B9BB8BE32959EB /* ApiClientRefreshTests.swift */,
 				EB0E0B00C0DE000000000001 /* EbookCoreBundleTests.swift */,
+				5A0E0A1B00000000000000A9 /* ReadAloudQueueTests.swift */,
 			);
 			name = util;
 			path = util;
@@ -342,6 +353,10 @@
 				E0171478A3F7A624B8FC6294 /* CoreHost.swift */,
 				71D4F6C62655E381021B3B22 /* CoreConnectors.swift */,
 				5229451CD624831EE6EBA25B /* PlayerConnector.swift */,
+				5A0E0A1B00000000000000A1 /* ReadAloudQueue.swift */,
+				5A0E0A1B00000000000000A3 /* ReadAloudEngine.swift */,
+				5A0E0A1B00000000000000A5 /* ReadAloudConnector.swift */,
+				5A0E0A1B00000000000000A7 /* TtsConnector.swift */,
 				D5E91BEA83BC60D4FBCB832C /* CoreDebugProbes.swift */,
 			);
 			name = core;
@@ -658,6 +673,10 @@
 				E9D5506C28AC1E2100C746DD /* LocalMediaProgress.swift in Sources */,
 				13F047ECA106E35406CB928E /* CoreHost.swift in Sources */,
 				6F6FCBD8BFE1B9E8631DA840 /* CoreConnectors.swift in Sources */,
+				5A0E0A1B00000000000000A2 /* ReadAloudQueue.swift in Sources */,
+				5A0E0A1B00000000000000A4 /* ReadAloudEngine.swift in Sources */,
+				5A0E0A1B00000000000000A6 /* ReadAloudConnector.swift in Sources */,
+				5A0E0A1B00000000000000A8 /* TtsConnector.swift in Sources */,
 				4B64F79D7916BB6AB649DE7D /* AbsCorePlugin.swift in Sources */,
 				1677DFBC008EFE3A16313F91 /* PlayerConnector.swift in Sources */,
 				5030407C7D476180E1940D63 /* CoreDebugProbes.swift in Sources */,
@@ -670,6 +689,7 @@
 			files = (
 				E9E8814D28DA6B9000D750C1 /* AppPlayerReportTests.swift in Sources */,
 				E9E8814F28DA6B9000D750C1 /* FilesConnectorTests.swift in Sources */,
+				5A0E0A1B00000000000000AA /* ReadAloudQueueTests.swift in Sources */,
 				A8E8871BA75220458F74854B /* ApiClientRefreshTests.swift in Sources */,
 				EB0E0B00C0DE000000000002 /* EbookCoreBundleTests.swift in Sources */,
 			);

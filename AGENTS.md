@@ -31,7 +31,8 @@ Both web views handle a crashed renderer: `MainActivity.kt` (`onRenderProcessGon
 
 **iOS**: `ios/App/App/core/CoreHost.swift` runs the same bundle in JavaScriptCore (`public/core-ios/bundle.js`, built by `npm run build:core-ios`
 into the ignored `dist/`). Registered connectors (`CoreConnectors.swift`, the list near the end): `http`, `store`, `secure`, `system`, `timer`,
-`ui`, `files`, `device`, `wake` (a stub that answers "not on iOS yet"), `player`, `sensor`, `feedback`. No `tts`, `readAloud` or `pebble` connector.
+`ui`, `files`, `device`, `wake` (a stub that answers "not on iOS yet"), `player`, `sensor`, `feedback`, `readAloud` (`ReadAloudConnector.swift`), `tts`
+(`TtsConnector.swift`, only `pause`). No `pebble` connector.
 
 **Modules** (`utils/core/modules/`): `saver` (progress saving, listening time), `progress`, `sync`, `db` + `dbRules`, `api`, `server`, `tick`,
 `sleep`, `tts`, `ttsChunks`, `ttsSentences`, `ttsProgress`, `readAloud` + `ebookSentences`, `downloads`, `player`, `cast`, `pebble`, `oldData`,
@@ -79,7 +80,8 @@ does not seek back while the switch is on, so the seek is not done twice.
 `coreRead` on also routes the watch's read-aloud to the core (`CoreSwitch.pebbleRunsInCore`).
 
 **iOS** (`CoreConnectors.swift`, `CoreSwitch`): `core.<name>` in UserDefaults, default off, read once per process (`freeze()`). Switchable:
-`coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`. Always on, not switches: `coreSaver`, `corePlayer`. No `coreTts` or `coreRead`.
+`coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`, `coreRead`. Always on, not switches: `coreSaver`, `corePlayer`. No `coreTts`.
+`coreRead` on iOS also needs the screen's constant `IOS_USES_CORE_READ_ALOUD` (`utils/tts/readAloudSession.js`), which is off: the screen keeps the old path.
 
 ## Not in the core yet (do not assume the migration is finished)
 
@@ -91,7 +93,7 @@ does not seek back while the switch is on, so the seek is not done twice.
   `PdfReader`, `ComicReader`), `ItemMoreMenuModal`, the podcast episode rows and page, `plugins/db.js`, `utils/ebookProgress.js`,
   `utils/tts/ttsSession.js`, and native `MediaProgressSyncer.kt`, `DbManager.kt`, `AudioPrimitives.kt`, `TtsHeadless.kt`, iOS `AbsDatabase.swift`.
   The list only shrinks.
-- **iOS**: the switches above are off unless set. No read-aloud and no watch on iOS (no `tts`, `readAloud` or `pebble` connector). EPUB reading
+- **iOS**: the switches above are off unless set. Read-aloud runs the old path (`AbsTts.swift`) unless `IOS_USES_CORE_READ_ALOUD` is on. No watch on iOS (no `pebble` connector). EPUB reading
   is not offered (`entry.js`: the iOS core has no document to load the bundle).
 - **Not a switch**: the old paths listed above still exist and run whenever their switch is off.
 
