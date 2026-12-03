@@ -32,7 +32,9 @@ Both web views handle a crashed renderer: `MainActivity.kt` (`onRenderProcessGon
 **iOS**: `ios/App/App/core/CoreHost.swift` runs the same bundle in JavaScriptCore (`public/core-ios/bundle.js`, built by `npm run build:core-ios`
 into the ignored `dist/`). Registered connectors (`CoreConnectors.swift`, the list near the end): `http`, `store`, `secure`, `system`, `timer`,
 `ui`, `files`, `device`, `wake` (a stub that answers "not on iOS yet"), `player`, `sensor`, `feedback`, `readAloud` (`ReadAloudConnector.swift`), `tts`
-(`TtsConnector.swift`, only `pause`). No `pebble` connector.
+(`TtsConnector.swift`, only `pause`), `book` (`BookConnector`: an EPUB for read-aloud, downloaded or server). No `pebble` connector.
+`system.saverActive` is acknowledged (iOS has no native health check). `tts.getSnapshot`, `tts.getRate` and `tts.updateSnapshot` answer
+"not on iOS yet" (see the list below).
 
 **Modules** (`utils/core/modules/`): `saver` (progress saving, listening time), `progress`, `sync`, `db` + `dbRules`, `api`, `server`, `tick`,
 `sleep`, `tts`, `ttsChunks`, `ttsSentences`, `ttsProgress`, `readAloud` + `ebookSentences`, `downloads`, `player`, `cast`, `pebble`, `oldData`,
@@ -81,7 +83,9 @@ does not seek back while the switch is on, so the seek is not done twice.
 
 **iOS** (`CoreConnectors.swift`, `CoreSwitch`): `core.<name>` in UserDefaults, default off, read once per process (`freeze()`). Switchable:
 `coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`, `coreRead`. Always on, not switches: `coreSaver`, `corePlayer`. No `coreTts`.
-`coreRead` on iOS also needs the screen's constant `IOS_USES_CORE_READ_ALOUD` (`utils/tts/readAloudSession.js`), which is off: the screen keeps the old path.
+`coreRead` on iOS also needs the screen's constant `IOS_USES_CORE_READ_ALOUD` (`utils/tts/readAloudSession.js`), which is **on**. The screen then asks
+the core for `coreRead`; with the switch off (the default) the screen still keeps the old path, so a fresh install reads aloud the old way until
+`core.coreRead` is set (`defaults write`, or `-core.coreRead YES` at launch).
 
 ## Not in the core yet (do not assume the migration is finished)
 
@@ -93,8 +97,18 @@ does not seek back while the switch is on, so the seek is not done twice.
   `PdfReader`, `ComicReader`), `ItemMoreMenuModal`, the podcast episode rows and page, `plugins/db.js`, `utils/ebookProgress.js`,
   `utils/tts/ttsSession.js`, and native `MediaProgressSyncer.kt`, `DbManager.kt`, `AudioPrimitives.kt`, `TtsHeadless.kt`, iOS `AbsDatabase.swift`.
   The list only shrinks.
-- **iOS**: the switches above are off unless set. Read-aloud runs the old path (`AbsTts.swift`) unless `IOS_USES_CORE_READ_ALOUD` is on. No watch on iOS (no `pebble` connector). EPUB reading
-  is not offered (`entry.js`: the iOS core has no document to load the bundle).
+- **iOS**: the switches above are off unless set. Read-aloud is the core's when `IOS_USES_CORE_READ_ALOUD` is on and `coreRead` is set; otherwise the old
+  path runs (`AbsTts.swift`). No watch on iOS (no `pebble` connector). EPUB reading is not offered (`entry.js`: the iOS core has no document to
+  load the bundle).
+- **iOS read-aloud, what is not answered yet** (the rest of the read-aloud connectors are answered): `tts.getSnapshot` and `tts.getRate`
+  (the one-time import of the old native snapshot in `readAloudImport.js` waits and marks nothing done, so no old data is imported on iOS);
+  `tts.updateSnapshot` (only `ttsProgress.js`, which listens to `tts/sentenceDone`; iOS never emits that, so it is not called). Speed changes
+  made outside the app do not reach the core (`readAloud/rate` is Android-only; iOS has no native speed control).
+- **iOS server books for read-aloud** (`BookConnector.serverBook`): a server book is downloaded to `caches/book-server` (not the user's
+  downloads). Reused on the next open (`If-None-Match` / `If-Modified-Since`, a 304 keeps the copy), replaced when the server file changed,
+  written to `.part` and moved in only when complete, the newest 5 kept (a book open is never removed). Offline: the copy is used, or the open
+  fails with "not saved on this device". A 401 answers `unauthorized`; the core refreshes the login (`book.js`) and asks again. Tokens are
+  sent in the header only and never logged.
 - **Not a switch**: the old paths listed above still exist and run whenever their switch is off.
 
 Do not add logic to an old path. If one must change, say why in the commit message and in the report.
@@ -138,7 +152,8 @@ Keep copies outside the repo and do not paste tokens.
   Use `-- --update` only when a change of output is intended, and review the diff.
 - `python3 scripts/e2e/test_readaloud_analyze.py`: device-free tests of the e2e analysis.
 - Android unit tests: `cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew :app:testDebugUnitTest` (`android/app/src/test`, 12 Kotlin files).
-- iOS unit tests: target `AudiobookshelfUnitTests` in `ios/App/App.xcodeproj`.
+- iOS unit tests: target `AudiobookshelfUnitTests` in `ios/App/App.xcodeproj`, run through the `App` scheme. Server books use a stubbed
+  `URLProtocol` (`BookStubProtocol`, `BookConnectorTests.swift`); no real server is needed.
 - Device e2e: `scripts/e2e/readaloud-watch-crash.sh [kill9|switch-off|renderer-crash]`. It runs only on `emulator-5580`, needs a built debug APK,
   and refuses any other serial.
 
