@@ -143,6 +143,10 @@ export const mutations = {
     state.wordEnd = end
     state.wordAt = Date.now()
   },
+  /** The core's chapter list (readAloudState), kept as it is when the core does not send it again */
+  setChapters(state, chapters) {
+    state.chapters = chapters || []
+  },
   setChapterRange(state, { start, end }) {
     state.chapterStart = start
     state.chapterEnd = end

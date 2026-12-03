@@ -12,7 +12,7 @@
 
 <script>
 import ePub from 'epubjs'
-import ttsSession, { ebookMeta } from '@/utils/tts/ttsSession'
+import ttsSession, { ebookMeta, usesCore } from '@/utils/tts/readAloudSession'
 import { saveEbookProgress } from '@/utils/ebookProgress'
 import { addHistoryEvent, loadHistory, EVENT } from '@/utils/ebookHistory'
 
@@ -102,6 +102,8 @@ export default {
       /** A page turn to the sentence being read is on its way: the latest sentence waits for it */
       ttsDisplaying: false,
       ttsPendingCfi: null,
+      /** A page turn made to follow read aloud (see displayForTts): under the core the reader does not save it */
+      followingAudio: false,
       ttsIgnoreRelocatedUntil: 0, // page turns we made ourselves, and the ones that follow opening the book, are not the listener turning the page
       ereaderSettings: {
         theme: 'dark',
@@ -141,7 +143,7 @@ export default {
       const loc = this.rendition.currentLocation()
       if (cfi && !this.isTtsSentenceVisible(loc)) {
         this.ttsIgnoreRelocatedUntil = Date.now() + 1500
-        this.rendition.display(cfi)
+        this.displayForTts(cfi)
       }
     }
   },
@@ -324,7 +326,7 @@ export default {
           this.ttsPendingCfi = null
           this.ttsIgnoreRelocatedUntil = Date.now() + 1500
           try {
-            await this.rendition.display(next)
+            await this.displayForTts(next)
           } catch (error) {
             console.warn('[EpubReader] failed to follow the sentence', error)
           }
@@ -384,7 +386,7 @@ export default {
       console.log('[EpubReader] more than a page from the audio, returning to', cfi)
       this.ttsFollowAlong = true
       this.ttsIgnoreRelocatedUntil = Date.now() + 1500
-      this.rendition.display(cfi)
+      this.displayForTts(cfi)
       this.$toast.info(this.$strings.MessageTtsBackToPage)
     },
     /** Is the sentence being read on the page `location` (from epub.js's relocated event) */
@@ -422,13 +424,23 @@ export default {
       const live = this.rendition.currentLocation()
       const cfi = live?.start?.cfi || this.currentLocationCfi
       if (!cfi) return
+      if (usesCore()) return ttsSession.markHistory(this.historyItemId(), name, cfi, live?.end?.percentage ?? null)
       addHistoryEvent(this.historyItemId(), name, cfi, live?.end?.percentage ?? null)
     },
     /** The reading history, newest first, each with the chapter it is in */
     getHistory() {
-      return loadHistory(this.historyItemId())
-        .map((event) => ({ ...event, chapter: this.chapterLabelFor(event.cfi) }))
-        .reverse()
+      const labelled = (events) => events.map((event) => ({ ...event, chapter: this.chapterLabelFor(event.cfi) })).reverse()
+      // The core keeps the history when it owns read-aloud (a promise); else the screen's copy in localStorage
+      if (usesCore()) return ttsSession.loadHistory(this.historyItemId()).then(labelled)
+      return labelled(loadHistory(this.historyItemId()))
+    },
+    /** A page turn made to follow read aloud. Under the core its position is saved by the core, so the reader does not save it */
+    displayForTts(cfi) {
+      if (!usesCore()) return this.rendition.display(cfi)
+      this.followingAudio = true
+      return Promise.resolve(this.rendition.display(cfi)).finally(() => {
+        this.followingAudio = false
+      })
     },
     chapterLabelFor(cfi) {
       try {
@@ -569,6 +581,10 @@ export default {
           setTimeout(() => this.returnToTtsPage(cfi), PAGE_TURN_SETTLE_MS) // let the page turn finish first
           return
         }
+      }
+      if (this.followingAudio) {
+        console.log(`[EpubReader] relocated for read aloud, not saved ${location.start.cfi}`)
+        return
       }
       if (this.inittingDisplay) {
         console.log(`[EpubReader] relocated but initting display ${location.start.cfi}`)

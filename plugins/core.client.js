@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { Dialog } from '@capacitor/dialog'
 import { callCore, onCore } from './capacitor/AbsCore'
 import { startUiClient } from './coreUiClient'
+import { chooseReadAloud } from '@/utils/tts/readAloudSession'
 import { runOldDataPrompt } from './oldDataPrompt'
 
 /**
@@ -15,6 +16,8 @@ export default async function ({ store }) {
   const platform = Capacitor.getPlatform()
   if (platform !== 'android' && platform !== 'ios') return
   const result = await startUiClient({ callCore, onCore, commit: (mutation, payload) => store.commit(mutation, payload) })
+  // Read-aloud: the core owns it only when its switch (coreRead) is on; else the screen's own session, as before. Before the layout mounts
+  await chooseReadAloud({ callCore, onCore, log: (m) => console.log('[readAloud] ' + m) })
   window.__coreUiStart = { helloAttempts: result.helloAttempts, hello: !!result.hello, cleaned: !!result.cleaned, mirror: result.mirror } // read by the iOS DEBUG probe
   // iOS: the Realm file and download folders the app used before the store move. Asked once (oldDataPrompt.js); Settings can ask again.
   // Not awaited: the question waits for the user, and the app must not wait for it to start

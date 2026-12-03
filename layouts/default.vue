@@ -15,7 +15,7 @@
 </template>
 
 <script>
-import ttsSession from '@/utils/tts/ttsSession'
+import ttsSession from '@/utils/tts/readAloudSession'
 import { CapacitorHttp } from '@capacitor/core'
 import { AbsLogger } from '@/plugins/capacitor'
 

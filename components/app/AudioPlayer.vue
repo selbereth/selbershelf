@@ -162,7 +162,7 @@ import { Dialog } from '@capacitor/dialog'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
 import WrappingMarquee from '@/assets/WrappingMarquee.js'
 import jumpLabelMixin from '@/mixins/jumpLabel'
-import ttsSession from '@/utils/tts/ttsSession'
+import ttsSession from '@/utils/tts/readAloudSession'
 
 export default {
   props: {

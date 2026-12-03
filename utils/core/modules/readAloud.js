@@ -175,7 +175,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   let saveTimer = null
 
   const run = (fn) => {
-    const p = queue.then(() => gate).then((on) => (on ? fn() : OFF))
+    const p = queue.then(() => gate).then(async (on) => {
+      if (!on) return OFF
+      const r = await fn()
+      notify()
+      return r
+    })
     queue = p.then(
       () => {},
       (e) => log('readAloud: ' + (e && e.message))
@@ -185,6 +190,15 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   const native = (method, args = {}) => bridge.call('readAloud', method, args)
   const at0 = (t) => (typeof t === 'number' ? t : now())
+  // The screen's view of the session (readAloudState): sent after every rule that ran. The chapters go only when they changed
+  let lastChapters = null
+  function notify() {
+    const { chapters, ...rest } = stateOf()
+    const key = S ? S.chapters : null // the list's identity: the same list is not sent again
+    const msg = key !== lastChapters ? { ...rest, chapters } : rest
+    lastChapters = key
+    emitToUi('readAloudState', msg)
+  }
   /** The sleep timer, told without waiting (see the deps note) */
   const toTts = (fn) => {
     if (!tts) return
@@ -946,6 +960,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       localLibraryItemId: S.localLibraryItemId,
       serverLibraryItemId: S.serverLibraryItemId,
       title: S.title,
+      author: S.author,
+      coverUri: S.coverUri,
       cfi: S.cfi,
       spine: S.spine,
       sentenceId: S.sentenceId,
@@ -961,12 +977,75 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
   }
 
+  /** The sentences around the one being read (the screen's text view): `before` and `after` sentences from the buffer */
+  function windowOf({ before = 6, after = 14 } = {}) {
+    if (!S || !S.buffer.length) return { sentences: [] }
+    const id = S.speakingId ?? S.sentenceId
+    let idx = id === null || id === undefined ? -1 : indexOfId(id)
+    if (idx < 0) idx = 0
+    const from = Math.max(0, idx - before)
+    const to = Math.min(S.buffer.length, idx + after + 1)
+    return { sentences: S.buffer.slice(from, to).map((x) => ({ id: x.id, text: x.text, paragraph: x.paragraph ?? null })) }
+  }
+
+  /** The reading history of a book from the core store (ebookHistory.js on the screen is the old copy) */
+  async function historyOf(itemId) {
+    if (!itemId) return []
+    return db.serial(async () => (await db.store.get(COLLECTIONS.ebookHistory, itemId))?.events || [])
+  }
+
+  /** A mark the screen makes in the history (the reader's jumps): same rule as addHistory */
+  async function historyMark({ itemId, name, cfi, progress = null }) {
+    if (!itemId || !cfi || !String(cfi).startsWith('epubcfi')) return { ok: false }
+    await db.serial(async () => {
+      const row = (await db.store.get(COLLECTIONS.ebookHistory, itemId)) || { id: itemId, events: [] }
+      row.events = appendHistory(row.events, { name, cfi, progress, now: now() })
+      await db.store.put(COLLECTIONS.ebookHistory, itemId, row)
+    })
+    return { ok: true }
+  }
+
+  /**
+   * The screen's commands: callCore('readAloud.<name>', args) (the connector core). Each runs through the same queue as the native
+   * events; with the switch off a command answers {off: true} and the screen keeps its own read-aloud (ttsSession.js).
+   */
+  function serveUi() {
+    const cmd = (name, fn) => bridge.serve('core', 'readAloud.' + name, async (a) => {
+      const r = await run(() => fn(a || {}))
+      return r === OFF ? { off: true } : r
+    })
+    bridge.serve('core', 'readAloud.switch', async () => ({ on: (await gate) === true }))
+    cmd('state', () => stateOf())
+    cmd('begin', (a) => begin(a))
+    cmd('startFresh', (a) => startFresh(a))
+    cmd('resume', (a) => resumeSession(a))
+    cmd('pause', () => pause())
+    cmd('play', () => play())
+    cmd('playPause', () => (S && S.playing ? pause() : playOrResume()))
+    cmd('stop', () => stop())
+    cmd('setRate', (a) => setRate(a.rate))
+    cmd('preview', () => preview())
+    cmd('readFrom', (a) => readFrom(a.cfi))
+    cmd('skip', (a) => skip(a.by || 'sentence', a.count))
+    cmd('jumpToChapter', (a) => jumpToChapter(a.index))
+    cmd('skipChapter', (a) => skipChapter(a.direction))
+    cmd('seekToPercent', (a) => seekToPercent(a.percent))
+    cmd('seekToPercentInChapter', (a) => seekToPercentInChapter(a.percent))
+    cmd('window', (a) => windowOf(a))
+    cmd('sleep', (a) => (tts ? tts.sleep(a.op, a) : { ok: false }))
+    cmd('history', (a) => historyOf(a.itemId))
+    cmd('historyMark', (a) => historyMark(a))
+  }
+
   // ---- events from native ----
   async function onSentenceStart(d) {
     if (!S || !S.started) return
     S.speakingId = typeof d.id === 'number' ? d.id : S.speakingId
     S.speakingDone = false
     S.inNative = typeof d.queued === 'number' ? d.queued : S.inNative
+    // The sentence being spoken: the screen marks it (highlight, page follow). Only the live one; the screen decides what to show
+    const entry = S.sent.get(d.id)
+    if (entry) emitToUi('readAloudSentence', { id: d.id, cfi: entry.cfi, spine: entry.spine })
     if (S.inNative <= LOW_WATER) await feed()
   }
 
@@ -1095,6 +1174,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Reads the switch (system.flags coreRead, default off) and subscribes to native's events. Call once, when the core is created */
   function start() {
+    serveUi()
     gate = bridge.call('system', 'flags', {}).then(
       (f) => f?.coreRead === true,
       (e) => {
