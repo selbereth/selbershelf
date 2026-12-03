@@ -196,8 +196,16 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
   }
 
   function onEvent(event, data) {
-    if (event === 'readAloudState') applyState(data)
-    else if (event === 'readAloudSentence') onSentence(data)
+    if (event === 'readAloudState') {
+      // A session that stops running (the app swiped away) turns restored: its text is previewed, as at the start of the app
+      const wasRestored = !!store && store.state.tts.active && store.state.tts.restored
+      applyState(data)
+      if (data && data.active && data.restored && !wasRestored) {
+        ask('preview')
+          .then(applyPreview)
+          .catch((e) => log('readAloud (screen): preview failed: ' + (e && e.message)))
+      }
+    } else if (event === 'readAloudSentence') onSentence(data)
     else if (event === 'readAloudPreview') applyPreview(data)
     else if (event === 'ttsSleepTimer') applySleep(data)
   }

@@ -241,6 +241,21 @@ await test('restore shows the core state and, when restored, its preview', async
   assert.strictEqual(t.store.state.tts.chapterEnd, 50)
 })
 
+await test('the app comes back after a swipe: the state that turns the session restored asks for its preview (the text is shown)', async () => {
+  const t = setup({
+    'readAloud.preview': { state: 'ready', items: [{ id: 7, text: 'Still here', paragraph: 1 }], currentId: 7, chapters: [{ id: 'c1', spine: 1 }], chapterIndex: 0, chapterRange: { start: 0, end: 50 } }
+  })
+  t.core.emit('readAloudState', { active: true, restored: false, playing: true, title: 'Book', serverLibraryItemId: 's1', percent: 5, chapters: [], rate: 1 })
+  await flush()
+  t.core.emit('readAloudState', { active: true, restored: true, playing: false, title: 'Book', serverLibraryItemId: 's1', percent: 5, chapters: [], rate: 1 })
+  await flush()
+  assert.strictEqual(t.store.state.tts.restored, true)
+  assert.strictEqual(t.store.state.tts.playing, false)
+  assert.strictEqual(t.store.state.tts.preview, 'ready')
+  assert.strictEqual(t.store.state.tts.currentSentenceId, 7)
+  assert.ok(t.core.methods().filter((m) => m === 'readAloud.preview').length === 1, 'the preview is asked once')
+})
+
 await test('history comes from the core: the reader reads it and marks jumps there, not in localStorage', async () => {
   const t = setup({ 'readAloud.history': [{ name: 'Start', cfi: 'epubcfi(/6/4)', progress: 0.1, timestamp: 1 }] })
   const events = await t.session.loadHistory('s1')

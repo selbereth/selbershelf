@@ -33,7 +33,8 @@
  * Events, native -> core (connector `readAloud`, delivered with the time t native saw them):
  *   sentenceStart {id, queued}  speech of sentence `id` began. `queued` = sentences still in the native queue, this one included
  *   sentenceDone  {id, queued}  sentence `id` finished. `queued` = sentences still in the native queue, after this one
- *   state         {playing, reason?}   reason 'removed' (the app was swiped away): the session is kept, paused;
+ *   state         {playing, reason?}   reason 'removed' (the app was swiped away) or 'destroyed' (the system destroyed the service):
+ *                                      native is gone, the session is kept, not running (restored, as after a core restart);
  *                                      reason 'stopped' (another player took over): the session is forgotten;
  *                                      reason 'focus' (a transient audio-focus loss paused it): native does not resume by itself,
  *                                      it sends focusGained when the focus is back (below); reason 'sleep' (pauseBefore reached)
@@ -43,7 +44,9 @@
  *                               decides, as TtsService.handleMediaKey did (see onMediaKey). Native sends it on key-down only
  *   rate         {rate}         the speed was changed on native's side (the watch). The core keeps it (store, session) and sends
  *                               nothing back; a change made by the core itself goes through play {rate} as before
- *   error         {message}     the speech failed; the session is kept, paused
+ *   error         {message}     the speech failed; the session is kept, paused.
+ *                               A command that finds no native session ('no read-aloud session', e.g. after 'removed') is not a
+ *                               failure: the core restarts native at the saved place, once (play, speech, see markGone)
  *   ended         {}            the queue ran out after a stream sent with done: true (the book is finished)
  * Events carry no streamId: native must drop what is queued at a restart, so no event of the old queue arrives after it.
  *
@@ -188,6 +191,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   let lastStoreAt = -Infinity
   let lastPositionAt = -Infinity
   let saveTimer = null
+  let recovering = false // a restart at the saved place after native lost its session is under way (one try, no loop)
 
   const run = (fn) => {
     const p = queue.then(() => gate).then(async (on) => {
@@ -204,6 +208,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   }
 
   const native = (method, args = {}) => bridge.call('readAloud', method, args)
+  /** What ReadAloudConnector.kt answers when the native service is gone (the swipe, a system destroy) */
+  const isGone = (e) => !!e && e.message === 'no read-aloud session'
   const at0 = (t) => (typeof t === 'number' ? t : now())
   // The screen's view of the session (readAloudState): sent after every rule that ran. The chapters go only when they changed
   let lastChapters = null
@@ -459,7 +465,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.doneSent = S.exhausted
     S.started = true
     S.pauseSentId = null // a new stream has no pause before a sentence
-    await native('restart', args)
+    try {
+      await native('restart', args)
+    } catch (e) {
+      markGone()
+      throw e
+    }
     S.playing = true
     await syncPause()
     await feed()
@@ -543,8 +554,59 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     try {
       await pump()
     } catch (e) {
+      if (!S) return
+      if (isGone(e)) {
+        // Native lost its session under the speech: the session is not running. One restart at the saved place; a second loss
+        // while it is restarting stops here (no loop)
+        log('readAloud: native lost its session while speaking')
+        markGone()
+        if (!recovering) {
+          recovering = true
+          try {
+            await resumeSession({})
+          } catch (e2) {
+            log('readAloud: the restart at the saved place failed: ' + (e2 && e2.message))
+          } finally {
+            recovering = false
+          }
+        }
+        return
+      }
       if (S) S.failed = true
       log('readAloud: the text could not be read: ' + (e && e.message))
+    }
+  }
+
+  /**
+   * Native has no session (it was swiped away or destroyed): nothing runs there, so the session is not running any more. It keeps its
+   * place, its record and its chapter sleep; the book is closed (opened again when it is needed) and the stream is released. Nothing is
+   * written here: the record already holds the place.
+   */
+  function markGone() {
+    if (!S) return
+    S.started = false
+    S.playing = false
+    S.focusPaused = false
+    S.stream = null
+    S.sent = new Map()
+    S.buffer = []
+    S.trimmed = false
+    S.inNative = 0
+    S.exhausted = false
+    S.doneSent = false
+    S.failed = false
+    S.startId = null
+    S.speakingId = null
+    S.speakingDone = false
+    S.pauseSentId = null
+    S.pauseChosen = null
+    S.preview = null
+    const h = S.handle
+    S.handle = null
+    try {
+      if (h) h.close()
+    } catch (e) {
+      log('readAloud: close: ' + (e && e.message))
     }
   }
 
@@ -632,20 +694,20 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return stateOf()
   }
 
+  /** A restored session opens its book when a command needs it (the chapters, the locations, the place) */
+  async function ensureHandle() {
+    if (S.handle) return
+    S.handle = await openHandle(S, null)
+    setChapters()
+  }
+
   /**
    * Carries on from the session's cursor: a paused running session plays again; a restored one (after a core restart, or paused
    * before its book was opened here) opens the book (or keeps the one preview opened) and restarts native at the saved sentence.
    */
   async function resumeSession(req) {
     if (!S) throw new Error('nothing to resume')
-    if (S.started && S.handle) {
-      if (!S.playing) {
-        await native('play', { rate: S.rate })
-        S.playing = true
-        await saveNow(now())
-      }
-      return stateOf()
-    }
+    if (S.started && S.handle) return play()
     if (!S.handle) {
       S.handle = await openHandle(S, req && req.savedLocations)
       setChapters()
@@ -671,7 +733,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       try {
         await native('pause', {})
       } catch (e) {
-        log('readAloud: pause failed: ' + (e && e.message))
+        if (isGone(e)) markGone()
+        else log('readAloud: pause failed: ' + (e && e.message))
       }
       S.playing = false
       await addHistory(EVENT.STOP, S.cfi, now())
@@ -705,7 +768,11 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
         try {
           await native('play', { rate: r })
         } catch (e) {
-          log('readAloud: rate failed: ' + (e && e.message))
+          if (!isGone(e)) log('readAloud: rate failed: ' + (e && e.message))
+          else {
+            markGone()
+            await resumeSession({}).catch((e2) => log('readAloud: rate restart failed: ' + (e2 && e2.message)))
+          }
         }
       }
       await saveNow(now())
@@ -829,9 +896,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Moves by `count` sentences or paragraphs from the sentence being read (Kotlin skip, TtsController.kt:438-472). The chapter sleep stays */
   async function skip(by, count) {
-    if (!S || !S.started) return stateOf()
+    if (!S) return stateOf()
     const n = Math.trunc(Number(count)) || 0
     if (!n) return stateOf()
+    // A paused (restored) session restarts at its place, as a skip of a running one restarts native
+    if (!S.started) await resumeSession({})
+    if (!S.started) return stateOf()
     // The sentence being read, or the one after it when that one has finished
     const baseId = S.speakingId === null ? null : S.speakingDone ? S.speakingId + 1 : S.speakingId
     const base = baseId === null ? -1 : indexOfId(baseId)
@@ -849,16 +919,27 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Jump to the text the reader shows: from the top of the page `cfi` (ttsSession.js readFrom) */
   async function readFrom(cfi) {
-    if (!S || !S.started || !S.handle || !cfi) return stateOf()
+    if (!S || !cfi) return stateOf()
+    if (!S.started) await ensureHandle()
+    if (!S.handle) return stateOf()
     await seekTo({ cfi, spine: S.handle.spineOf(cfi) })
     if (!S.playing) await play()
     return stateOf()
   }
 
   async function play() {
-    if (!S || !S.started || S.playing) return stateOf()
+    if (!S || S.playing) return stateOf()
+    if (!S.started) return resumeSession({})
     S.focusPaused = false
-    await native('play', { rate: S.rate })
+    try {
+      await native('play', { rate: S.rate })
+    } catch (e) {
+      if (!isGone(e)) throw e
+      // Native has no session: the session restarts at its place (once), it is not an error
+      log('readAloud: native has no session: restarting at the saved place')
+      markGone()
+      return resumeSession({})
+    }
     S.playing = true
     await saveNow(now())
     return stateOf()
@@ -866,8 +947,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** The start of chapter `index` (ttsSession.js jumpToChapter) */
   async function jumpToChapter(index) {
-    const chapter = S && S.chapters[index]
-    if (!chapter || !S.started) return stateOf()
+    if (!S) return stateOf()
+    if (!S.started) await ensureHandle()
+    const chapter = S.chapters[index]
+    if (!chapter) return stateOf()
     const idx = bufferIndexOf({ spine: chapter.spine, atSpine: true })
     if (idx >= 0) return restartFromBuffer(idx)
     await restartAt({ spine: chapter.spine, atSpine: true }, false)
@@ -876,7 +959,9 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** @param {number} direction 1 = next chapter, -1 = the start of this chapter (or of the previous one when near the start) */
   async function skipChapter(direction) {
-    if (!S || !S.chapters.length) return stateOf()
+    if (!S) return stateOf()
+    if (!S.started) await ensureHandle()
+    if (!S.chapters.length) return stateOf()
     const current = S.chapterIndex
     if (direction > 0) return jumpToChapter(current + 1)
     // Already into this chapter: go to its start. Otherwise the previous chapter.
@@ -886,7 +971,9 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** @param {number} percent 0-100 of the whole book; needs the locations (nothing happens while they are not known) */
   async function seekToPercent(percent) {
-    if (!S || !S.started || !S.handle) return stateOf()
+    if (!S) return stateOf()
+    if (!S.started) await ensureHandle()
+    if (!S.handle) return stateOf()
     const cfi = S.handle.cfiFromPercent(Math.min(Math.max(Number(percent) || 0, 0), 100) / 100)
     if (!cfi) return stateOf()
     await seekTo({ cfi, spine: S.handle.spineOf(cfi) })
@@ -1117,6 +1204,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (d.reason === 'stopped') {
       await saveNow(at0(t))
       return forget()
+    }
+    // The native service went away (the app swiped away, or the system destroyed it): the session is kept, and it is not running
+    if (d.reason === 'removed' || d.reason === 'destroyed') {
+      await addHistory(EVENT.STOP, S.cfi, at0(t))
+      markGone()
+      return saveNow(at0(t))
     }
     S.playing = !!d.playing
     // A transient focus loss (reason 'focus'): native resumes nothing; it reports focusGained once and the core decides
