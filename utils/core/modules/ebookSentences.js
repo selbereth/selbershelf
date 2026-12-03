@@ -17,9 +17,28 @@
  */
 import ePub from 'epubjs'
 import { bookModule } from './book'
-import { sentenceStream } from './ttsSentences'
+import { sentenceStream, earlierSections } from './ttsSentences'
 
 const compareCfi = (a, b) => new ePub.CFI().compare(a, b)
+
+/** Table of contents entries that point into the spine, in reading order (ttsSession.js buildChapters) */
+function chaptersOf(book) {
+  const chapters = []
+  const seen = new Set()
+  const walk = (items) => {
+    for (const item of items || []) {
+      const href = String(item.href || '').split('#')[0]
+      const section = href ? book.spine.get(href) : null
+      if (section && !seen.has(section.index)) {
+        seen.add(section.index)
+        chapters.push({ id: item.id || href, title: String(item.label || '').trim() || href, spine: section.index, href })
+      }
+      walk(item.subitems)
+    }
+  }
+  walk(book.navigation?.toc)
+  return chapters.sort((a, b) => a.spine - b.spine)
+}
 
 /** ttsSession.js locationsKnown: the locations are the whole book's only once they are loaded or generated */
 function locationsOf(book, savedLocations) {
@@ -52,6 +71,25 @@ function locationsOf(book, savedLocations) {
       } catch (error) {
         return null
       }
+    },
+    percentOfSpine(spine) {
+      if (!known()) return null
+      const section = book.spine.get(spine)
+      if (!section) return null
+      try {
+        const pct = book.locations.percentageFromCfi(`epubcfi(${section.cfiBase}!/4/1:0)`)
+        return typeof pct === 'number' && !isNaN(pct) && pct >= 0 ? pct : null
+      } catch (error) {
+        return null
+      }
+    },
+    cfiFromPercent(fraction) {
+      if (!known()) return null
+      try {
+        return book.locations.cfiFromPercentage(Math.min(Math.max(fraction, 0), 1)) || null
+      } catch (error) {
+        return null
+      }
     }
   }
 }
@@ -73,8 +111,16 @@ export function ebookSentencesModule(bridge, { api }) {
     return {
       ready: locations.ready,
       percentOf: locations.percentOf,
+      /** The first place of a spine item as a fraction 0-1 of the book, or null while the locations are not known */
+      percentOfSpine: locations.percentOfSpine,
+      /** A CFI at a fraction 0-1 of the book, or null while the locations are not known */
+      cfiFromPercent: locations.cfiFromPercent,
       spineOf: (cfi) => book.spine.get(cfi)?.index ?? 0,
+      compare: compareCfi,
+      chapters: () => chaptersOf(book),
       sentences: (opts = {}) => sentenceStream(book, { ...opts, compareCfi }),
+      /** Blocks of sentences before a place, last section first (ttsSentences.js earlierSections) */
+      earlier: (opts = {}) => earlierSections(book, { ...opts, compareCfi, historyCfis: new Set() }),
       close: () => {
         try {
           book.destroy?.()

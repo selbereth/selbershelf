@@ -59,7 +59,14 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   saver.start()
   // Sleep timer (Phase 5): start() reads the switch system.flags {coreSleep}, default off. While it is off Kotlin's SleepTimerManager runs
   // The read-aloud's sleep timer (Phase 10, slice B): switch coreTts. sleep.* calls with target 'tts' are routed to it
-  const tts = ttsModule(bridge, { tick, now, log, emitToUi: (event, data) => emitToUi(event, data) })
+  // The read-aloud session (readAloud.js, S3b) takes the pause and the chapter pause of the sleep timer while it runs (`engine`)
+  const tts = ttsModule(bridge, {
+    tick,
+    now,
+    log,
+    emitToUi: (event, data) => emitToUi(event, data),
+    engine: { active: () => readAloud.active(), pause: () => readAloud.pause(), armChapter: (untilSpine) => readAloud.armChapter(untilSpine) }
+  })
   tts.start()
   // Read-aloud progress while the app's screen is frozen (the watch resumes from it): every finished sentence, throttled (ttsProgress.js)
   const ttsProgress = ttsProgressModule(bridge, { progress, db, now, log })
@@ -106,7 +113,7 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     }
   }
   // Read-aloud owned by the core (slice S3a): reads the switch coreRead (default off). Nothing runs until it is on
-  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log })
+  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log, tts: { sentenceDone: (nextSpine) => tts.sentenceDone(nextSpine), resetChapter: () => tts.resetChapter() } })
   readAloud.start()
 
   // The UI says hello when it opens; the core answers and also sends an event, so both directions can be seen
