@@ -4,8 +4,11 @@
  * progress module, fake clock and fake timers. Run: npm run test:core
  */
 import assert from 'node:assert'
-import { readAloudModule, wordSpan, WORDS_LEASE_MS, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY } from './modules/readAloud'
+import { readAloudModule, wordSpan, WORDS_LEASE_MS, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY, STREAM_STALL_MS } from './modules/readAloud'
 import { HISTORY_SENTENCES } from './modules/ttsSentences'
+import { ebookSentencesModule } from './modules/ebookSentences'
+import { EpubCFI } from 'epubjs'
+import { parseHTML } from 'linkedom'
 
 let passed = 0
 const test = async (name, fn) => {
@@ -21,7 +24,7 @@ const settle = async () => {
 }
 
 /** Fake EPUB: the handle's sentences start like ttsSentences.js (two sentences of history, the start flagged) */
-function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false, realHistory = false } = {}) {
+function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false, realHistory = false, real = null } = {}) {
   const opens = []
   const streams = []
   const handles = []
@@ -33,6 +36,8 @@ function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false
       if (failOpen) throw new Error(failOpen)
       if (hang) await new Promise(() => {})
       opens.push({ args, opts })
+      // real: the handle is ebookSentences.js handleOf over the fake epub.js book (realEpubBook), not a fake handle
+      if (real) return ebookSentencesModule(null, { api: null }).handleOf(realEpubBook(real), { savedLocations: opts.savedLocations || null, compareCfi: (a, b) => new EpubCFI().compare(a, b) })
       const handle = {
         closed: false,
         spineOf: (cfi) => (SENTENCES.find((s) => s.cfi === cfi) || { spine: 0 }).spine,
@@ -74,13 +79,64 @@ const CHAPTERS = [
 ]
 
 /** Fake earlierSections: blocks per spine item, last first, the sentences before the place (not the place itself) */
-async function* earlierBlocks({ spine, cfi }) {
+async function* earlierBlocks({ startSpine: spine, startCfi: cfi }) {
   const k = SENTENCES.findIndex((s) => s.cfi === cfi)
   for (let sp = spine; sp >= 0; sp--) {
     const sentences = []
     for (let i = 0; i < (k < 0 ? N : k); i++) if (SENTENCES[i].spine === sp) sentences.push({ id: -1, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: sp, paragraph: Math.floor(i / 5) + 1 })
     yield { spine: sp, sentences }
   }
+}
+
+/**
+ * A real EPUB stand-in for the real handle: three spine items (front matter of 30 sentences, chapters one and two of 70 each), five
+ * sentences to a paragraph, real epub.js-style CFIs. The section loads are the fake part; sentenceStream and earlierSections (ttsSentences.js)
+ * run on it as they do on epub.js. stallSpine: that section's load never settles (the read would hang without a bound).
+ */
+const REAL_SIZES = [30, 70, 70]
+const realSentence = (spine, k) => `Chapter ${spine} sentence ${k} is here.`
+const realCfi = (spine, k) => `epubcfi(/6/${2 * (spine + 1)}!/4/${2 * (k + 1)}:0)`
+function realEpubBook({ stallSpine = null } = {}) {
+  const sections = REAL_SIZES.map((size, spine) => {
+    let k = 0
+    const body = []
+    for (let p = 0; p < size / 5; p++) body.push('<p>' + [0, 1, 2, 3, 4].map((j) => realSentence(spine, p * 5 + j)).join(' ') + '</p>')
+    return {
+      index: spine,
+      href: `s${spine}.xhtml`,
+      async load() {
+        if (stallSpine === spine) return new Promise(() => {})
+        k = 0
+        const doc = parseHTML('<html><body>' + body.join('') + '</body></html>').document
+        // linkedom has no Range.setStart; the fake cfiFromRange ignores the range, so an inert one is enough
+        doc.createRange = () => ({ setStart() {}, setEnd() {} })
+        this.document = doc
+      },
+      unload() {},
+      // readSection asks once per sentence, in reading order, so the n-th call is the n-th sentence of the section
+      cfiFromRange: () => realCfi(spine, k++)
+    }
+  })
+  const bySpine = (x) => {
+    if (typeof x === 'number') return sections[x]
+    const m = /^epubcfi\(\/6\/(\d+)/.exec(String(x))
+    if (m) return sections[Number(m[1]) / 2 - 1]
+    return sections.find((s) => s.href === x)
+  }
+  return {
+    spine: { length: sections.length, get: bySpine },
+    packaging: { metadata: { language: 'en' } },
+    navigation: { toc: [{ id: 'one', label: 'One', href: 's1.xhtml' }, { id: 'two', label: 'Two', href: 's2.xhtml' }] },
+    load: async () => {},
+    locations: { load() {}, generate: async () => {}, length: () => 1, percentageFromCfi: () => 0, cfiFromPercentage: () => null },
+    destroy() {}
+  }
+}
+
+/** The text of the sentence a native restart starts from */
+function restartText(t) {
+  const a = t.native.callsOf('restart').at(-1).args
+  return a.sentences.find((s) => s.id === a.startId)?.text
 }
 
 /** Fake native: the readAloud calls go to `calls`; its queue holds the ids it would speak; events are sent by the test */
@@ -199,10 +255,10 @@ function fakeTimers() {
 }
 
 /** A core with the module on (or off) and the fakes. `saved` is a session record already in the store */
-async function setup({ screen = false, coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false } = {}) {
+async function setup({ screen = false, coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false, real = null } = {}) {
   const clock = { t: now }
   const native = fakeNative({ coreRead, failCalls })
-  const ebook = fakeEbook({ known, failOpen, failAt, hang, realHistory })
+  const ebook = fakeEbook({ known, failOpen, failAt, hang, realHistory, real })
   const dbx = device === undefined ? fakeDb(rows) : fakeDb(rows, device)
   dbx.clock.t = clock.t
   if (rateSaved) dbx.data.set('readAloud/rate', { rate: rateSaved })
@@ -755,6 +811,47 @@ await test('a rewind past the buffer reads the earlier sections and restarts at 
   assert.strictEqual(streamStart.startCfi, 'c50', 'the restart reads from the target sentence')
   assert.ok(restart.sentences.length > 0)
   assert.ok(r.cfi === 'c50' || r.cfi === 'c200', 'answers the state')
+})
+
+await test('REAL handle: the previous sentence from the start of the loaded window is in the earlier section, across the chapter boundary', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) }) // the window: chapter one from its first sentence, chapter two after it
+  await t.mod.skip('sentence', -60) // to the first sentence of the window
+  await t.mod.skip('sentence', -1)
+  assert.strictEqual(restartText(t), realSentence(0, 29), 'the last sentence of the front matter, read from the earlier sections')
+})
+
+await test('REAL handle: the previous paragraph from the start of the loaded window starts the paragraph before it, in the earlier section', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) })
+  await t.mod.skip('sentence', -60)
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(restartText(t), realSentence(0, 25), 'the paragraph of sentences 25-29 of the front matter')
+})
+
+await test('REAL handle: a rewind of ten sentences from the start of the loaded window reads back across the boundary', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) })
+  await t.mod.skip('sentence', -60)
+  await t.mod.skip('sentence', -10)
+  assert.strictEqual(restartText(t), realSentence(0, 20))
+})
+
+await test('REAL handle: a section that never loads ends the read in the error path instead of hanging', async () => {
+  const t = await setup({ real: { stallSpine: 1 } })
+  let settled = false
+  const started = t.mod.startFresh({ ...LOCAL, cfi: realCfi(2, 0) }).then(() => (settled = true), () => (settled = true))
+  await settle()
+  const stalls = t.timers.list.filter((x) => x.ms === STREAM_STALL_MS && !x.cleared)
+  assert.ok(stalls.length > 0, 'the read arms a stall timer while it waits for the text')
+  for (const s of stalls) {
+    s.cleared = true
+    await s.fn()
+  }
+  await started
+  await settle()
+  assert.strictEqual(settled, true, 'the start ends')
+  assert.strictEqual(t.mod.active(), false, 'no session runs without its text')
 })
 
 await test('seekToPercent needs the locations: without them nothing moves; with them the restart is at that place', async () => {
