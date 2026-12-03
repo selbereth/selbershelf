@@ -271,14 +271,10 @@ class FolderScanner(private val ctx: Context) {
     /** The `localMediaProgress` row of the core's answer to db.applyDownloadedMediaProgress, or null (no row, bad JSON) */
     @JvmStatic
     fun parseAppliedProgress(json: String): LocalMediaProgress? {
-      val row = try {
-        JSONObject(json).optJSONObject("localMediaProgress") ?: return null
-      } catch (e: Exception) {
-        Log.e("FolderScanner", "Bad answer from the core for download progress: ${e.message}")
-        return null
-      }
+      val mapper = jacksonObjectMapper()
       return try {
-        jacksonObjectMapper().readValue(row.toString(), LocalMediaProgress::class.java)
+        val row = mapper.readTree(json)?.get("localMediaProgress")
+        if (row == null || row.isNull) null else mapper.treeToValue(row, LocalMediaProgress::class.java)
       } catch (e: Exception) {
         Log.e("FolderScanner", "Could not read the core's download progress: ${e.message}")
         null
