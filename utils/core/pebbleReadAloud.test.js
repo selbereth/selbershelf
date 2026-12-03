@@ -114,7 +114,7 @@ function process_({ store = new Map() } = {}) {
   readAloud.start()
   const api = { resolveServer: async () => null, request: async () => ({ error: 'offline' }) }
   const mod = pebbleModule(bridge, { api, server: {}, db, readAloud, log: () => {}, sleep: async () => {}, applyWaitMs: 50 })
-  return { w, mod, readAloud, store, ready: async () => { await readAloud.ready(); await settle() } }
+  return { w, bridge, mod, readAloud, store, ready: async () => { await readAloud.ready(); await settle() } }
 }
 
 /** The watch's command, as the native side hands it to the core (`run` is the entry point the core serves) */
@@ -182,6 +182,22 @@ const tests = {
     p.w.failRestart = true
     await command(p, CMD.CHAPTER_NEXT)
     assert.equal(lastStatus(p.w).state, STATE.ERROR)
+  },
+
+  'a speech error with no screen open: the watch is sent the error once, and its play clears it': async () => {
+    const p = process_()
+    await p.ready()
+    await p.readAloud.startFresh({ localLibraryItemId: 'd1', title: 'Dune', cfi: 'c10', serverConnectionConfigId: 'cfg-1' })
+    const before = sentCount(p.w)
+    p.bridge.handleEvent('readAloud', 'error', JSON.stringify({ message: 'Failed to speak sentence' }), 1_000_000)
+    await settle()
+    // Nothing is pushed at the error itself (no spam): the watch reads the error when it asks for the status, or the watcher sends it once
+    assert.equal(sentCount(p.w), before, 'nothing is pushed at the error')
+    const s = await p.mod.run('status')
+    assert.equal(s.state, STATE.ERROR)
+    assert.equal(s.title, 'Failed to speak sentence')
+    await command(p, CMD.PLAY_PAUSE)
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, 'the play answer is not the error')
   },
 
   'skip sentence while playing: the reply shows the place the skip went to (its progress), not the old one': async () => {

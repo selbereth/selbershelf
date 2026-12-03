@@ -715,6 +715,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    */
   async function resumeSession(req) {
     if (!S) throw new Error('nothing to resume')
+    S.error = null
     if (S.started && S.handle) return play()
     if (!S.handle) {
       S.handle = await openHandle(S, req && req.savedLocations)
@@ -965,6 +966,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   async function play() {
     if (!S || S.playing) return stateOf()
+    S.error = null
     if (!S.started) return resumeSession({})
     S.focusPaused = false
     try {
@@ -1166,6 +1168,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       active: true,
       restored: !S.started,
       playing: S.playing,
+      error: S.error || null,
       updatedAt: S.updatedAt || 0,
       libraryItemId: S.serverLibraryItemId || S.localLibraryItemId,
       localLibraryItemId: S.localLibraryItemId,
@@ -1360,10 +1363,21 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     emitToUi('readAloudPreview', p)
   }
 
+  /**
+   * The speech failed. Native has paused and dropped the sentence that failed. The core shows the message on the screen when one is
+   * open (ui `readAloudError`, a toast as ttsSession.js shows it); when none is (the watch started it, the app is closed) the watch
+   * gets it as its error status (`error` in state, until the next play). The session is restored at its saved sentence, which does
+   * not move, so a play speaks that sentence again.
+   */
   async function onError(d, t) {
     if (!S) return
-    log('readAloud: native error: ' + (d.message || ''))
+    const message = d.message || 'Text to speech error'
+    log('readAloud: native error: ' + message)
     S.playing = false
+    S.focusPaused = false
+    const sent = await emitToUi('readAloudError', { message })
+    S.error = sent && sent.delivered === true ? null : message
+    markGone()
     return saveNow(at0(t))
   }
 

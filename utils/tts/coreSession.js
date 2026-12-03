@@ -205,6 +205,9 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
           .then(applyPreview)
           .catch((e) => log('readAloud (screen): preview failed: ' + (e && e.message)))
       }
+    } else if (event === 'readAloudError') {
+      // The speech failed: the core paused the session at its saved sentence (ttsSession.js shows the same toast)
+      toast?.error((data && data.message) || str('MessageTtsError'))
     } else if (event === 'readAloudSentence') onSentence(data)
     else if (event === 'readAloudPreview') applyPreview(data)
     else if (event === 'ttsSleepTimer') applySleep(data)

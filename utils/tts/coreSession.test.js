@@ -160,6 +160,16 @@ await test('the core state (readAloudState) drives the store: playing, rate, cha
   assert.deepStrictEqual(t.shown.slice(-1), ['stopped'], 'and the reader is told it stopped')
 })
 
+await test('a speech error from the core is a toast: its message, or the generic text when it has none', async () => {
+  const core = makeCore({})
+  const toasts = []
+  const session = createCoreSession({ callCore: core.callCore, onCore: core.onCore, log: () => {}, timers: makeTimers(), visibility: makeVisibility() })
+  session.init(makeStore(), { error: (m) => toasts.push(m), info: () => {} }, { $strings: {} })
+  core.emit('readAloudError', { message: 'No voice available for language xx' })
+  core.emit('readAloudError', {})
+  assert.deepStrictEqual(toasts, ['No voice available for language xx', 'MessageTtsError'])
+})
+
 await test('a sentence event reaches the reader once; the highlight follows it in the store', async () => {
   const t = setup()
   t.core.emit('readAloudSentence', { id: 7, cfi: 'epubcfi(/6/14)', spine: 2 })

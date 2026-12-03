@@ -175,7 +175,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
 
   async function status() {
     const picked = await pick()
-    const s = picked.readAloud ? ttsStatus(picked.tts) : audioStatus(picked.audio)
+    // A read-aloud that failed with no screen open is the error status until the watch asks to play (the core clears it)
+    const s = picked.readAloud ? (picked.tts.error ? errorStatus(picked.tts.error) : ttsStatus(picked.tts)) : audioStatus(picked.audio)
     s.volume = await native.device.volume()
     s.boost = await native.device.boost()
     return s

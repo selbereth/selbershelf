@@ -57,6 +57,7 @@ export function readAloudTts(readAloud, { db, deviceData }) {
       return {
         live: !s.restored, // a restored session (after a core restart, or the app closed) is paused until it is resumed
         playing: !!s.playing,
+        error: s.error || null, // the speech failed and no screen showed it: the watch's error status (hub.js status)
         rate: s.rate,
         snapshot: {
           title: s.title || '',

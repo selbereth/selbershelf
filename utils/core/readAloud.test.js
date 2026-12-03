@@ -199,7 +199,7 @@ function fakeTimers() {
 }
 
 /** A core with the module on (or off) and the fakes. `saved` is a session record already in the store */
-async function setup({ coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false } = {}) {
+async function setup({ screen = false, coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false } = {}) {
   const clock = { t: now }
   const native = fakeNative({ coreRead, failCalls })
   const ebook = fakeEbook({ known, failOpen, failAt, hang, realHistory })
@@ -220,7 +220,11 @@ async function setup({ coreRead = true, known = false, rows, failServer = null, 
     setTimer: timers.set,
     clearTimer: timers.clear,
     tts,
-    emitToUi: (event, data) => emits.push({ event, data })
+    // ui.emit answers whether a screen got the event (core.js emitToUi): no screen = not delivered
+    emitToUi: (event, data) => {
+      emits.push({ event, data })
+      return { delivered: screen }
+    }
   })
   mod.start()
   // A book that never opens holds the queue until its preview timeout: the test fires it itself
@@ -521,6 +525,42 @@ await test('the native error keeps the session and pauses it; the state event th
   await settle()
   assert.strictEqual(t.mod.state().active, false)
   assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), false)
+})
+
+await test('a speech error with a screen open: the screen gets the message, the session is paused and restored at its saved sentence, the place does not move', async () => {
+  const t = await setup({ screen: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.native.step(3, t.clock.t)
+  const before = t.mod.state()
+  t.native.emit('error', { message: 'No voice available for language xx' }, t.clock.t)
+  await settle()
+  assert.deepStrictEqual(t.emits.filter((e) => e.event === 'readAloudError').map((e) => e.data), [{ message: 'No voice available for language xx' }])
+  const after = t.mod.state()
+  assert.strictEqual(after.playing, false)
+  assert.strictEqual(after.restored, true, 'paused at the saved sentence: a play restarts there')
+  assert.strictEqual(after.error, null, 'the screen shows it, the watch gets no error status')
+  assert.strictEqual(after.cfi, before.cfi, 'the saved place does not move')
+  assert.strictEqual(after.sentenceId, before.sentenceId)
+})
+
+await test('a speech error with no screen open: the state carries the error once, and the next play clears it', async () => {
+  const t = await setup({ screen: false })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  t.native.emit('error', { message: 'Text-to-speech engine failed to initialize' }, t.clock.t)
+  await settle()
+  assert.strictEqual(t.mod.state().error, 'Text-to-speech engine failed to initialize')
+  assert.strictEqual(t.emits.filter((e) => e.event === 'readAloudError').length, 1)
+  await t.mod.resume({})
+  await settle()
+  assert.strictEqual(t.mod.state().error, null)
+})
+
+await test('an error without a message gets the generic text', async () => {
+  const t = await setup({ screen: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  t.native.emit('error', {}, t.clock.t)
+  await settle()
+  assert.deepStrictEqual(t.emits.filter((e) => e.event === 'readAloudError').map((e) => e.data), [{ message: 'Text to speech error' }])
 })
 
 await test('the app swiped away (state removed) releases the native session: not running, kept paused at its last sentence', async () => {
