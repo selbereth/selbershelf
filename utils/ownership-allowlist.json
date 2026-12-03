@@ -1,26 +1,128 @@
 [
-  { "file": "components/modals/ItemMoreMenuModal.vue", "pattern": "progress-write", "count": 3, "reason": "Mark finished, reset and delete progress straight from the menu; not yet a core command" },
-  { "file": "components/readers/ComicReader.vue", "pattern": "local-progress", "count": 1, "reason": "Comic reader saves local progress through $db itself; move to the core save" },
-  { "file": "components/readers/ComicReader.vue", "pattern": "progress-write", "count": 1, "reason": "Comic reader PATCHes server progress itself; move to the core save" },
-  { "file": "components/readers/EpubReader.vue", "pattern": "save-ebook-progress", "count": 2, "reason": "EPUB reader saves through the shared helper; move to the core save" },
-  { "file": "components/readers/PdfReader.vue", "pattern": "local-progress", "count": 1, "reason": "PDF reader saves local progress through $db itself; move to the core save" },
-  { "file": "components/readers/PdfReader.vue", "pattern": "progress-write", "count": 1, "reason": "PDF reader PATCHes server progress itself; move to the core save" },
-  { "file": "components/tables/podcast/EpisodeRow.vue", "pattern": "progress-write", "count": 1, "reason": "Mark an episode finished from the list; not yet a core command" },
-  { "file": "components/tables/podcast/LatestEpisodeRow.vue", "pattern": "progress-write", "count": 1, "reason": "Mark an episode finished from the list; not yet a core command" },
-  { "file": "pages/item/_id/_episode/index.vue", "pattern": "progress-write", "count": 2, "reason": "Episode page writes progress (PATCH and DELETE) itself; not yet a core command" },
-  { "file": "store/user.js", "pattern": "auth-refresh", "count": 1, "reason": "Login refresh is done by the store; the core should own the login" },
-  { "file": "plugins/nativeHttp.js", "pattern": "auth-refresh", "count": 1, "reason": "Login refresh is done by the HTTP plugin; the core should own the login" },
-  { "file": "plugins/db.js", "pattern": "local-progress", "count": 2, "reason": "Wrapper that exposes the native local progress write to the screens; goes away with the screens' saves" },
-  { "file": "plugins/capacitor/AbsDatabase.js", "pattern": "local-progress", "count": 1, "reason": "Plugin method list that names the native local progress write; goes away with the wrapper" },
-  { "file": "utils/ebookProgress.js", "pattern": "save-ebook-progress", "count": 2, "reason": "The shared save helper itself (definition and its error log); moves into the core" },
-  { "file": "utils/ebookProgress.js", "pattern": "progress-write", "count": 1, "reason": "The shared save helper PATCHes server progress; moves into the core" },
-  { "file": "utils/ebookProgress.js", "pattern": "local-progress", "count": 1, "reason": "The shared save helper writes local progress; moves into the core" },
-  { "file": "utils/tts/ttsSession.js", "pattern": "save-ebook-progress", "count": 2, "reason": "Read aloud saves through the shared helper while the reader is closed; move to the core" },
-  { "file": "utils/tts/headless/entry.js", "pattern": "local-progress", "count": 1, "reason": "Headless read aloud forwards the local progress write to native; move to the core" },
-  { "file": "android/app/src/main/java/com/audiobookshelf/app/pebble/AudioPrimitives.kt", "pattern": "local-progress", "count": 1, "reason": "Pebble primitive saves local progress on server connect; the hub should own the decision" },
-  { "file": "android/app/src/main/java/com/audiobookshelf/app/device/FolderScanner.kt", "pattern": "local-progress", "count": 1, "reason": "Folder scan saves the progress it finds; should be a reported fact the core saves" },
-  { "file": "android/app/src/main/java/com/audiobookshelf/app/media/MediaProgressSyncer.kt", "pattern": "local-progress", "count": 1, "reason": "Native progress syncer saves local progress itself; the core should own sync" },
-  { "file": "android/app/src/main/java/com/audiobookshelf/app/managers/DbManager.kt", "pattern": "local-progress", "count": 1, "reason": "Storage method for local progress; kept as a connector write, the decision moves to the core" },
-  { "file": "android/app/src/main/java/com/audiobookshelf/app/tts/TtsHeadless.kt", "pattern": "local-progress", "count": 4, "reason": "Headless read aloud keeps its own copy of the ebook progress write; move to the core" },
-  { "file": "ios/App/App/plugins/AbsDatabase.swift", "pattern": "local-progress", "count": 2, "reason": "iOS still uses its native code for the local progress write; port to the core" }
+  {
+    "file": "components/modals/ItemMoreMenuModal.vue",
+    "pattern": "progress-write",
+    "count": 3,
+    "reason": "Mark finished, reset and delete progress straight from the menu; not yet a core command"
+  },
+  {
+    "file": "components/readers/ComicReader.vue",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "Comic reader saves local progress through $db itself; move to the core save"
+  },
+  {
+    "file": "components/readers/ComicReader.vue",
+    "pattern": "progress-write",
+    "count": 1,
+    "reason": "Comic reader PATCHes server progress itself; move to the core save"
+  },
+  {
+    "file": "components/readers/EpubReader.vue",
+    "pattern": "save-ebook-progress",
+    "count": 2,
+    "reason": "EPUB reader saves through the shared helper; move to the core save"
+  },
+  {
+    "file": "components/readers/PdfReader.vue",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "PDF reader saves local progress through $db itself; move to the core save"
+  },
+  {
+    "file": "components/readers/PdfReader.vue",
+    "pattern": "progress-write",
+    "count": 1,
+    "reason": "PDF reader PATCHes server progress itself; move to the core save"
+  },
+  {
+    "file": "components/tables/podcast/EpisodeRow.vue",
+    "pattern": "progress-write",
+    "count": 1,
+    "reason": "Mark an episode finished from the list; not yet a core command"
+  },
+  {
+    "file": "components/tables/podcast/LatestEpisodeRow.vue",
+    "pattern": "progress-write",
+    "count": 1,
+    "reason": "Mark an episode finished from the list; not yet a core command"
+  },
+  {
+    "file": "pages/item/_id/_episode/index.vue",
+    "pattern": "progress-write",
+    "count": 2,
+    "reason": "Episode page writes progress (PATCH and DELETE) itself; not yet a core command"
+  },
+  {
+    "file": "plugins/db.js",
+    "pattern": "local-progress",
+    "count": 2,
+    "reason": "Wrapper that exposes the native local progress write to the screens; goes away with the screens' saves"
+  },
+  {
+    "file": "plugins/capacitor/AbsDatabase.js",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "Plugin method list that names the native local progress write; goes away with the wrapper"
+  },
+  {
+    "file": "utils/ebookProgress.js",
+    "pattern": "save-ebook-progress",
+    "count": 2,
+    "reason": "The shared save helper itself (definition and its error log); moves into the core"
+  },
+  {
+    "file": "utils/ebookProgress.js",
+    "pattern": "progress-write",
+    "count": 1,
+    "reason": "The shared save helper PATCHes server progress; moves into the core"
+  },
+  {
+    "file": "utils/ebookProgress.js",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "The shared save helper writes local progress; moves into the core"
+  },
+  {
+    "file": "utils/tts/ttsSession.js",
+    "pattern": "save-ebook-progress",
+    "count": 2,
+    "reason": "Read aloud saves through the shared helper while the reader is closed; move to the core"
+  },
+  {
+    "file": "utils/tts/headless/entry.js",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "Headless read aloud forwards the local progress write to native; move to the core"
+  },
+  {
+    "file": "android/app/src/main/java/com/audiobookshelf/app/pebble/AudioPrimitives.kt",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "Pebble primitive saves local progress on server connect; the hub should own the decision"
+  },
+  {
+    "file": "android/app/src/main/java/com/audiobookshelf/app/media/MediaProgressSyncer.kt",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "Native progress syncer saves local progress itself; the core should own sync"
+  },
+  {
+    "file": "android/app/src/main/java/com/audiobookshelf/app/managers/DbManager.kt",
+    "pattern": "local-progress",
+    "count": 1,
+    "reason": "Storage method for local progress; kept as a connector write, the decision moves to the core"
+  },
+  {
+    "file": "android/app/src/main/java/com/audiobookshelf/app/tts/TtsHeadless.kt",
+    "pattern": "local-progress",
+    "count": 4,
+    "reason": "Headless read aloud keeps its own copy of the ebook progress write; move to the core"
+  },
+  {
+    "file": "ios/App/App/plugins/AbsDatabase.swift",
+    "pattern": "local-progress",
+    "count": 2,
+    "reason": "iOS still uses its native code for the local progress write; port to the core"
+  }
 ]
