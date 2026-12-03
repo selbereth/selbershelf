@@ -22,6 +22,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         #if DEBUG
         CoreDebugProbes.runAtLaunch()
         CoreDebugProbes.runServer()
+        CoreDebugCommands.start()
         #endif
 
         return true

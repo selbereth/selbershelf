@@ -14,6 +14,9 @@ class MyViewController: CAPBridgeViewController {
         super.viewDidLoad()
 
         // Do any additional setup after loading the view.
+        #if DEBUG
+        CoreDebugCommands.webView = self.webView
+        #endif
     }
     
     override var canBecomeFirstResponder: Bool { true }

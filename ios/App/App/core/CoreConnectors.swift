@@ -448,6 +448,93 @@ final class DeviceConnector: CoreConnector {
     }
 }
 
+/// `book.open {localLibraryItemId} -> {size, handle}`, `book.read {handle, offset, length} -> {base64}`, `book.release {handle}`: the bytes
+/// of a downloaded EPUB for the core's read-aloud (the counterpart of android/.../core/BookConnector.kt, local items only). `open` copies
+/// the EPUB to the caches folder; `read` answers at most `pieceBytes` at a time, never past the end; `release` deletes the copy.
+/// A server book is not on iOS yet: the core gets the failure.
+final class BookConnector: CoreConnector {
+    static let pieceBytes = 512 * 1024
+
+    private struct BookError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private let queue = DispatchQueue(label: "abs.core.book")
+    private var handles: [String: URL] = [:]
+
+    /// How many bytes a read returns: the request capped at `pieceBytes` and at the end of the book. Never negative.
+    static func pieceLength(requested: Int, offset: Int, size: Int) -> Int {
+        let wanted = min(max(requested, 0), pieceBytes)
+        return min(wanted, max(size - offset, 0))
+    }
+
+    /// One piece of the file from `offset`, bounded by `pieceLength`. An offset outside the file is an error.
+    static func readPiece(file: URL, offset: Int, requested: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let size = Int(try handle.seekToEnd())
+        guard offset >= 0 && offset <= size else { throw BookError(message: "The offset is outside the book") }
+        try handle.seek(toOffset: UInt64(offset))
+        return try handle.read(upToCount: pieceLength(requested: requested, offset: offset, size: size)) ?? Data()
+    }
+
+    func call(_ method: String, _ args: [String: Any], reply: @escaping (Bool, String) -> Void) {
+        switch method {
+        case "open":
+            guard let id = args["localLibraryItemId"] as? String, !id.isEmpty else {
+                return reply(false, "book.open: only a downloaded book (localLibraryItemId) is on iOS yet")
+            }
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let copy = try self.copyLocal(id)
+                    let size = ((try FileManager.default.attributesOfItem(atPath: copy.path)[.size]) as? NSNumber)?.intValue ?? 0
+                    let handle = UUID().uuidString
+                    self.queue.sync { self.handles[handle] = copy }
+                    reply(true, CoreHost.json(["size": size, "handle": handle]))
+                } catch {
+                    reply(false, error.localizedDescription)
+                }
+            }
+        case "read":
+            let handle = (args["handle"] as? String) ?? ""
+            let offset = (args["offset"] as? NSNumber)?.intValue ?? -1
+            let length = (args["length"] as? NSNumber)?.intValue ?? 0
+            guard let file = queue.sync(execute: { handles[handle] }) else { return reply(false, "No such book handle") }
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let piece = try BookConnector.readPiece(file: file, offset: offset, requested: length)
+                    reply(true, CoreHost.json(["base64": piece.base64EncodedString()]))
+                } catch {
+                    reply(false, error.localizedDescription)
+                }
+            }
+        case "release":
+            let handle = (args["handle"] as? String) ?? ""
+            if let file = queue.sync(execute: { handles.removeValue(forKey: handle) }) {
+                try? FileManager.default.removeItem(at: file)
+            }
+            reply(true, "")
+        default:
+            reply(false, "unknown book.\(method)")
+        }
+    }
+
+    /// The downloaded EPUB of a local item, copied to the caches folder (the file the core reads in pieces)
+    private func copyLocal(_ localLibraryItemId: String) throws -> URL {
+        guard let item = Database.shared.getLocalLibraryItem(localLibraryItemId: localLibraryItemId) else {
+            throw BookError(message: "The downloaded book is gone")
+        }
+        guard let epub = item.localFiles.first(where: { $0.mimeType == "application/epub+zip" }) else {
+            throw BookError(message: "The downloaded EPUB is gone")
+        }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let target = caches.appendingPathComponent("book-\(UUID().uuidString).epub")
+        try FileManager.default.copyItem(at: epub.contentPath, to: target)
+        return target
+    }
+}
+
 /// `wake` (alarms) is not on iOS yet: it answers as a failure so the core knows.
 final class UnsupportedConnector: CoreConnector {
     let name: String
@@ -475,5 +562,6 @@ enum CoreConnectors {
         host.register("feedback", FeedbackConnector())
         host.register("readAloud", ReadAloudConnector.shared)
         host.register("tts", TtsConnector())
+        host.register("book", BookConnector())
     }
 }
