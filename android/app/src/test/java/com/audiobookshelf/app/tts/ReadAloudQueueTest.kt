@@ -208,4 +208,36 @@ class ReadAloudQueueTest {
     assertTrue(queue.playing)
     assertFalse(recorder.events.contains("state false sleep"))
   }
+
+  @Test fun aNativeRateChangeReachesTheFollowingSentencesWithoutACutOrAnEvent() {
+    queue.restart(1f, null, null, s(1, 2, 3), null, false)
+    val before = recorder.events.size
+    val spokenBefore = speech.spoken.size
+    queue.setRate(2f)
+    // Nothing is cut off or spoken again, and no event goes up
+    assertEquals(spokenBefore, speech.spoken.size)
+    assertEquals(before, recorder.events.size)
+    assertEquals(2f, queue.currentRate, 0f)
+    assertEquals(2f, speech.configured.last(), 0f)
+    assertTrue(queue.playing)
+    // A sentence queued later is spoken at the new speed (the engine is configured with it)
+    queue.speak(s(4), false)
+    assertEquals("text 4", speech.spoken.last().second)
+  }
+
+  @Test fun aNativeRateChangeWhilePausedIsKeptForThePlay() {
+    queue.restart(1f, null, null, s(1, 2), null, false)
+    queue.pause(null)
+    queue.setRate(1.25f)
+    assertEquals(1.25f, queue.currentRate, 0f)
+    queue.play(queue.currentRate)
+    assertEquals(1.25f, speech.configured.last(), 0f)
+  }
+
+  @Test fun aTransientFocusPauseKeepsTheFocusRequestAndAPermanentOneDoesNot() {
+    assertTrue(readAloudKeepsFocus(playing = false, reason = READ_ALOUD_FOCUS_REASON))
+    assertFalse(readAloudKeepsFocus(playing = false, reason = "focusLost"))
+    assertFalse(readAloudKeepsFocus(playing = false, reason = null))
+    assertFalse(readAloudKeepsFocus(playing = true, reason = READ_ALOUD_FOCUS_REASON))
+  }
 }

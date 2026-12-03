@@ -195,7 +195,9 @@ class AbsTts : Plugin() {
   @PluginMethod
   fun setRate(call: PluginCall) {
     val rate = call.getFloat("rate", 1f) ?: 1f
-    svc?.controller?.changeRate(rate) ?: TtsController.saveRate(context, rate)
+    // coreRead on: the core owns the speed (it is told, and the queue takes it); the native prefs are not written
+    if (CoreSwitch.coreRead) TtsService.nativeRateChanged(rate)
+    else svc?.controller?.changeRate(rate) ?: TtsController.saveRate(context, rate)
     call.resolve()
   }
 

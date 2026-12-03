@@ -28,9 +28,9 @@ class ReadAloudConnector(private val context: Context) : Connector {
         val startId = if (args.has("startId") && !args.isNull("startId")) args.getInt("startId") else null
         val done = args.optBoolean("done", false)
         val rate = args.optDouble("rate", 1.0).toFloat()
-        val voiceId = args.optString("voiceId", "").ifEmpty { null }
-        val lang = args.optString("lang", "").ifEmpty { null }
-        // The notification's title, author and cover are optional: the contract does not carry them yet
+        val voiceId = optStringOrNull(args, "voiceId")
+        val lang = optStringOrNull(args, "lang")
+        // The notification's title, author and cover come on every restart (the contract); the service shows them
         main.post { startService(args) }
         withService(reply, 0) { it.readAloudRestart(rate, voiceId, lang, sentences, startId, done) }
       }
@@ -53,6 +53,10 @@ class ReadAloudConnector(private val context: Context) : Connector {
       else -> reply(false, "unknown readAloud.$method")
     }
   }
+
+  /** A JSON null is null here: optString would return the text "null" (voiceId and lang are null for the engine's default) */
+  private fun optStringOrNull(args: JSONObject, name: String): String? =
+    if (args.isNull(name)) null else args.optString(name, "").ifEmpty { null }
 
   private fun sentencesOf(args: JSONObject): List<ReadAloudSentence> {
     val array: JSONArray = args.optJSONArray("sentences") ?: return emptyList()
@@ -128,4 +132,7 @@ object ReadAloudEvents {
   fun focusGained() = CoreHost.emit("readAloud", "focusGained", JSONObject())
 
   fun mediaKey(keyCode: Int) = CoreHost.emit("readAloud", "mediaKey", JSONObject().put("keyCode", keyCode))
+
+  /** The speed changed on native's side (the watch, the app's control): the core keeps it and sends nothing back */
+  fun rate(rate: Float) = CoreHost.emit("readAloud", "rate", JSONObject().put("rate", rate.toString().toDouble()))
 }

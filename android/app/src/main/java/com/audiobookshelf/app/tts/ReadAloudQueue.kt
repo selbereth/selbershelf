@@ -3,6 +3,15 @@ package com.audiobookshelf.app.tts
 /** A sentence the core sent: its id and its text. Native looks at nothing else */
 data class ReadAloudSentence(val id: Int, val text: String)
 
+/** The state reason of a temporary audio-focus loss (the contract's `focus`); a permanent loss is `focusLost` */
+const val READ_ALOUD_FOCUS_REASON = "focus"
+
+/**
+ * True when a pause keeps the audio focus request: a transient focus loss paused the speech, so the focus coming back (AUDIOFOCUS_GAIN)
+ * is still delivered to the listener that holds the request. Any other pause gives the focus up.
+ */
+fun readAloudKeepsFocus(playing: Boolean, reason: String?): Boolean = !playing && reason == READ_ALOUD_FOCUS_REASON
+
 /**
  * The thin speech queue of the core-owned read-aloud (coreRead on; the contract is the header of utils/core/modules/readAloud.js).
  * It keeps only what the engine is saying: the sentences not finished yet, in order. No cursor, position, chapter, sleep or saving:
@@ -55,6 +64,9 @@ class ReadAloudQueue(
 
   /** Sentences kept before the start of the last restart (for rewinding), not spoken */
   val historyCount: Int get() = synchronized(lock) { history.size }
+
+  /** The speed the queue speaks at (the last one the core sent, or the one native was changed to) */
+  val currentRate: Float get() = synchronized(lock) { rate }
 
   /** The engine can speak: hands over what is waiting (called once, from the engine's init) */
   fun engineReady() {
@@ -113,6 +125,17 @@ class ReadAloudQueue(
       playing = true
       listener.onState(true, null) // before feed(): a pause before a sentence reports after this
       feed()
+    }
+  }
+
+  /**
+   * A speed changed on native's side (the watch, the app's control, the Pebble hub). The sentences not yet with the engine take it;
+   * nothing is cut off and no event is sent (the core is told by the rate event, see TtsService.nativeRateChanged).
+   */
+  fun setRate(rate: Float) {
+    synchronized(lock) {
+      this.rate = rate
+      speech.configure(rate, 1f, voiceId, lang)
     }
   }
 

@@ -1,6 +1,7 @@
 package com.audiobookshelf.app.pebble
 
 import android.content.Context
+import com.audiobookshelf.app.core.CoreSwitch
 import com.audiobookshelf.app.tts.TtsController
 import com.audiobookshelf.app.tts.TtsHeadless
 import com.audiobookshelf.app.tts.TtsService
@@ -16,8 +17,14 @@ import org.json.JSONObject
 class TtsPrimitives(private val context: Context) {
   private val controller get() = TtsService.instance?.controller
 
-  /** The reading speed: the one place it is kept is [TtsController] */
-  private fun rate(): Float = controller?.rate ?: TtsController.savedRate(context).takeIf { it > 0f } ?: 1f
+  /**
+   * The reading speed: [TtsController] on the Kotlin path. coreRead on, the core owns it and the queue has the last one it was given
+   * (1 before any session); the native prefs are not read
+   */
+  private fun rate(): Float {
+    if (CoreSwitch.coreRead) return TtsService.instance?.readAloud?.currentRate ?: 1f
+    return controller?.rate ?: TtsController.savedRate(context).takeIf { it > 0f } ?: 1f
+  }
 
   fun state(): JSONObject {
     val snapshot = TtsSnapshot.load(context)
@@ -49,6 +56,10 @@ class TtsPrimitives(private val context: Context) {
 
   /** [TtsController.changeRate] saves it, applies it to the voice and tells the app's screen: the same call the screen's own control ends in */
   suspend fun setRate(rate: Float) {
+    if (CoreSwitch.coreRead) {
+      TtsService.nativeRateChanged(rate)
+      return
+    }
     val live = controller
     if (live != null) withContext(Dispatchers.Main) { live.changeRate(rate) } else TtsController.saveRate(context, rate)
   }
