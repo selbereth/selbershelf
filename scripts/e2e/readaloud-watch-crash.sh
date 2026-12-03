@@ -17,16 +17,17 @@
 #   4 crash: kill -9 (kill9, switch-off) or am crash (renderer-crash). kill -9: pidof must be empty; whether it restarts by itself
 #     is recorded. renderer-crash: the process must stay alive; whether speech continues by itself is recorded
 #   5 saved state, store pulled with run-as right after the crash (app not started): the local ebook position 0..15 s behind the
-#     last spoken sentence and never ahead; the session record 0..3 s behind; the percents within 1 point
+#     last spoken sentence and never ahead; the session record 0..3 s behind; the percents within 1 point. The silent gap before the
+#     crash must be at most the longest sentence gap seen plus 3 s (device clock; the host-device offset is measured at setup)
 #   6 resume with the watch start (the app closed, or the app open after a renderer crash that stopped speech): the first spoken
 #     sentence must be the saved one (or the next, never before it by more than 15 s of speech, and never the book's first
 #     sentence); the saved place after the resume must not go back more than 15 s. Then the UI: the book is in the library once,
-#     the session points at the saved place (screenshot in the output dir)
+#     the session is at or after the saved place and not further ahead than the time since the resume allows (screenshot in the output dir)
 #
 # Requirements: adb, perl (timeout wrapper; macOS has no timeout), python3. The debug APK must be built:
 #   npm run build:core && (cd android && ./gradlew assembleDebug)
 # The EPUB fixture is utils/tts/golden/e2e/long-read-aloud.epub (pushed to /data/local/tmp/read-e2e-long.epub).
-# The analysis is scripts/e2e/readaloud_analyze.py (tested with: python3 scripts/e2e/readaloud_analyze.py parse CAPTURE).
+# The analysis is scripts/e2e/readaloud_analyze.py. Its device-free tests: python3 scripts/e2e/test_readaloud_analyze.py
 #
 # Device rules: the only serial used is emulator-5580. Any other serial, a phone or a non-emulator is refused. The script never
 # opens the server, never sends anything to a server (the debug book has no server connection) and never shuts the emulator down.
@@ -119,32 +120,59 @@ guard_device() {
 }
 
 # ---------- watch helpers ----------
-# index of a label in the last browse answer of the watch (the phone logs the answer it would send)
-label_index() {
-  local line
-  line="$(adb_s logcat -d -v epoch -s PebbleListenerService:I | grep 'Not connected to the Pebble app' | tail -1)"
-  printf '%s\n' "$line" | python3 -c '
+# the number of browse answers the watch has logged so far (the phone logs each answer it would send)
+answer_count() { adb_s logcat -d -v epoch -s PebbleListenerService:I | grep -c 'Not connected to the Pebble app'; }
+
+# one browse page: the list total, then the page's labels, one per line. The page is the answer logged after this request.
+browse_page() { # level shelf item
+  local before i
+  before="$(answer_count)"
+  pebble_cmd --ei command 8 --ei level "$1" --ei shelf "$2" --ei item "$3"
+  for i in $(seq 1 20); do
+    [[ "$(answer_count)" -gt "$before" ]] && break
+    sleep 0.5
+  done
+  adb_s logcat -d -v epoch -s PebbleListenerService:I | grep 'Not connected to the Pebble app' | tail -1 | python3 -c '
 import json, sys
 line = sys.stdin.read()
 prefix = "Not connected to the Pebble app: "
 if prefix not in line:
     sys.exit(1)
 d = {k: v for k, t, v in json.loads(line.split(prefix, 1)[1].strip())}
-labels = str(d.get(13, "")).split("\n")
-if sys.argv[1] in labels:
-    print(labels.index(sys.argv[1]))
-else:
-    sys.exit(1)
-' "$1"
+print(int(d.get(15, 0)))
+for label in str(d.get(13, "")).split("\n"):
+    print(label)
+'
+}
+
+# the index of TITLE in the list at LEVEL (of SHELF). The watch shows LIST_PAGE_SIZE rows a page and at most 30 rows in all, so
+# every page is read. A title that is not among the rows fails with the reason (a full list hides the new book).
+find_in_list() { # level shelf title
+  local level="$1" shelf="$2" title="$3" item=0 lines total n label
+  while :; do
+    lines="$(browse_page "$level" "$shelf" "$item")" || return 1
+    total="$(printf '%s\n' "$lines" | sed -n 1p)"
+    n=0
+    while IFS= read -r label; do
+      if [[ "$label" == "$title" ]]; then echo $((item + n)); return 0; fi
+      n=$((n + 1))
+    done < <(printf '%s\n' "$lines" | sed -n '2,$p')
+    item=$((item + 5))
+    [[ $item -ge $total || $n -eq 0 ]] && break
+  done
+  if [[ "${total:-0}" -ge 30 ]]; then
+    echo "$title is not in the watch list: the list is full (30 rows, the most the watch shows). Leftover readE2E debug books fill it: remove them in the app (this script never clears the app)" >&2
+  else
+    echo "$title is not in the watch list ($total rows read)" >&2
+  fi
+  return 1
 }
 
 # the watch start: browse the shelves, the book's shelf, the book, then start it (format 255 = ask)
 watch_start() {
-  pebble_cmd --ei command 8 --ei level 0 --ei shelf 0 --ei item 0
   local shelf item
-  shelf="$(label_index "Downloaded")" || { echo "no Downloaded shelf in the watch list" >&2; return 1; }
-  pebble_cmd --ei command 8 --ei level 1 --ei shelf "$shelf" --ei item 0
-  item="$(label_index "$TITLE")" || { echo "book $TITLE not in the watch list" >&2; return 1; }
+  shelf="$(find_in_list 0 0 "Downloaded")" || { echo "no Downloaded shelf in the watch list" >&2; return 1; }
+  item="$(find_in_list 1 "$shelf" "$TITLE")" || return 1
   echo "watch: shelf $shelf item $item"
   pebble_cmd --ei command 9 --ei shelf "$shelf" --ei item "$item" --ei format 255
 }
@@ -193,7 +221,27 @@ adb_s shell am force-stop "$PKG"
 sleep 2
 [[ -z "$(pid_of)" ]] || die "the app process is still running after force-stop"
 
-# logcat capture from here on (the epoch times are the device clock, the same as the host clock)
+# clock offset, host minus device: the device writes probe lines with `log`, the host brackets each one with its own clock. The
+# analysis works on device times (the logcat epoch), so every host time it is given is converted with this offset.
+measure_offset() {
+  local probes="$OUT/clock-probes.txt" clock_log="$OUT/clock-log.txt" i h1 h2
+  : > "$probes"
+  for i in 1 2 3 4 5 6; do
+    h1=$(now_f)
+    adb_s shell log -t ReadE2EClock -p i "readE2EProbe-$RUN_ID-$i" > /dev/null 2>&1
+    h2=$(now_f)
+    echo "$i $h1 $h2" >> "$probes"
+  done
+  sleep 1
+  adb_s logcat -d -v epoch -s ReadE2EClock:I > "$clock_log" 2>&1
+  python3 "$ANALYZER" clock "$probes" "$clock_log" "readE2EProbe-$RUN_ID-"
+}
+if ! OFFSET="$(measure_offset)" || [[ -z "$OFFSET" ]]; then
+  die "could not measure the host-device clock offset (see $OUT/clock-log.txt)"
+fi
+check INFO "clock offset (host minus device)" "$OFFSET s, from the probes in $OUT/clock-probes.txt"
+
+# logcat capture from here on (the epoch times are the device clock)
 adb_s logcat -c
 adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I TtsHeadless:I AbsTts:I SilentAudio:I > "$CAPTURE" 2>&1 &
 CAP_PID=$!
@@ -331,16 +379,13 @@ cp "$CAPTURE" "$OUT/capture-after-crash.txt"
 rw_line="$(grep -m1 'renderer gone' "$OUT/capture-after-crash.txt" | sed 's/^ *//' | cut -c1-160)"
 info "renderer" "${rw_line:-no 'renderer gone' line in the capture}"
 
-analyze crash "$OUT/capture-after-crash.txt" "$DB_CRASH" "$BOOK_ID" "$CRASH_T" "$OUT/crash.json"
+analyze crash "$OUT/capture-after-crash.txt" "$DB_CRASH" "$BOOK_ID" "$CRASH_T" "$OUT/crash.json" "$OFFSET"
 
 if [[ "$MODE" == "renderer-crash" ]]; then
-  cont="$(python3 -c '
-import sys; sys.path.insert(0, sys.argv[1]); import readaloud_analyze as a
-t0 = float(sys.argv[2]); sp = a.spokes(sys.argv[3]); after = [s for s in sp if s["t"] > t0 + 5]
-print("%d sentences in the 40 s after the crash, first %.1f s after it" % (len(after), after[0]["t"] - t0) if after else "0 sentences")
-' "$(dirname "$ANALYZER")" "$CRASH_T" "$OUT/capture-after-crash.txt" 2>&1)"
-  info "speech continues by itself after the renderer crash" "$cont"
-  if [[ "$cont" == 0\ sentences* ]]; then SPEECH_BY_ITSELF=0; else SPEECH_BY_ITSELF=1; fi
+  # the silent gap from the 'renderer gone' line to the first speech; 1 when speech went on by itself (no watch command needed)
+  analyze renderer "$OUT/capture-after-crash.txt" "$CRASH_T" "$OFFSET"
+  SPEECH_BY_ITSELF="$(python3 "$ANALYZER" renderer-speech "$OUT/capture-after-crash.txt" "$CRASH_T" "$OFFSET" 2> /dev/null)" || SPEECH_BY_ITSELF=0
+  [[ "$SPEECH_BY_ITSELF" == 1 ]] || SPEECH_BY_ITSELF=0
 else
   SPEECH_BY_ITSELF=0
 fi
@@ -368,7 +413,7 @@ else
   fi
   sleep 25
   pull_db "$OUT/db-after-resume" > /dev/null 2>&1 || info "store after resume" "could not be pulled"
-  analyze resume "$OUT/capture-resume.txt" "$OUT/crash.json" "$RESUME_T" "$OUT/db-after-resume" "$OUT/capture-after-crash.txt" "$BOOK_ID"
+  analyze resume "$OUT/capture-resume.txt" "$OUT/crash.json" "$RESUME_T" "$OFFSET" "$OUT/db-after-resume" "$OUT/capture-after-crash.txt" "$BOOK_ID"
   pebble_cmd --ei command 1
   sleep 3
   stop_capture
@@ -383,7 +428,9 @@ if [[ $RESUME_CHECK == 1 || "$MODE" == "renderer-crash" ]]; then
   core_cmd --es action readBack --es id "$BOOK_ID"
   sleep 2
   pull_db "$OUT/db-after-ui" > /dev/null 2>&1 || info "store after UI" "could not be pulled"
-  analyze ui "$OUT/db-after-ui" "$BOOK_ID" "$TITLE" "$OUT/crash.json"
+  # the session place is measured from the watch resume, or from the 'renderer gone' line when speech went on by itself
+  if [[ $RESUME_CHECK == 1 ]]; then UI_CAP="$OUT/capture-resume.txt"; UI_REF="$RESUME_T"; else UI_CAP="$OUT/capture-after-crash.txt"; UI_REF="renderer"; fi
+  analyze ui "$OUT/db-after-ui" "$BOOK_ID" "$TITLE" "$OUT/crash.json" "$UI_CAP" "$UI_REF" "$OFFSET"
   say "after UI open: $(last_session_line | sed 's/.*CoreDebug: //' | cut -c1-200)"
 fi
 stop_capture
