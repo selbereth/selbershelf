@@ -2,6 +2,8 @@ import assert from 'assert'
 import { execSync } from 'child_process'
 import { createBridge } from './bridge'
 import { pebbleModule, shouldNudge, needsReload, pickServerConfig, WAIT_SECONDS, SERVER_CHECK_TIMEOUT_MS } from './modules/pebble'
+import { createHub } from '../pebble/hub'
+import { CMD, KEY } from '../pebble/protocol'
 
 // Every rule quotes the Kotlin line it ports, from the master commit (the base of this phase). `quote` finds the line by its text and
 // checks it, so a quoted line that drifts from the source fails the test. The line is printed in the test output.
@@ -43,11 +45,14 @@ function world(over = {}) {
       if (method === 'bind') return { live: w.live }
       if (method === 'getState') return w.state
       if (method === 'playItemPayload') return { mediaTypes: [] }
-      if (method === 'loadLocal') return w.loadLocal
-      if (method === 'loadSession') return { ok: true }
+      if (method === 'loadLocal' || method === 'loadSession') {
+        if (w.afterLoad) w.afterLoad(w) // the player is loaded by the call: the test says what it holds then
+        return method === 'loadLocal' ? w.loadLocal : { ok: true }
+      }
       return {}
     }
     if (connector === 'pebble' && method === 'savedRate') return 1.5
+    if (connector === 'pebble' && method === 'tts.state') return w.ttsState || { live: false, playing: false, rate: 1, snapshot: null }
     if (connector === 'system' && method === 'network') return { connected: w.connected }
     return {}
   }
@@ -115,6 +120,7 @@ function fakeReadAloud({ on = true, state = {} } = {}) {
     ra.calls.push('resume')
     ra.s.playing = true // the core plays after a resume: the hub's wait ends at once
   }
+  ra.skipChapter = rec('skipChapter')
   ra.skip = async (by, count) => {
     ra.calls.push('skip ' + JSON.stringify(by))
     ra.skips.push([by, count])
@@ -436,8 +442,103 @@ const tests = {
     await mod.run('handle', [{ 0: 1 }]) // CMD.PLAY_PAUSE
     assert.ok(ra.calls.includes('resume'))
     assert.ok(!w.calls.some((c) => c.startsWith('pebble.tts')))
+  },
+
+  // ---- chapter skip (commands 10 and 11) through the real core module: the hub runs here, against the core's primitives ----
+  'chapter skip, audiobook playing: next seeks the player to the next chapter start, back to the start of this one': async () => {
+    const { mod, w } = world({ state: { live: true, loaded: true, idle: false, lazyPlaying: true, positionSec: 125, session: bookSession() } })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    assert.deepEqual(seekCalls(w), ['player.seekTo {"ms":400000,"index":0,"offsetMs":400000}'])
+    w.calls.length = 0
+    await mod.run('handle', [cmd(CMD.CHAPTER_PREV)])
+    assert.deepEqual(seekCalls(w), ['player.seekTo {"ms":100000,"index":0,"offsetMs":100000}'])
+  },
+
+  'chapter skip, audiobook paused: the place moves and the player is not started': async () => {
+    const { mod, w } = world({ state: { live: true, loaded: true, idle: false, lazyPlaying: false, positionSec: 125, session: bookSession() } })
+    await mod.run('handle', [cmd(CMD.CHAPTER_PREV)])
+    assert.deepEqual(seekCalls(w), ['player.seekTo {"ms":100000,"index":0,"offsetMs":100000}'])
+    assert.ok(!w.calls.some((c) => c === 'player.playService' || c === 'player.play'))
+  },
+
+  'chapter skip, audiobook: no chapter to go to (the last one, or a book without chapters) seeks nothing and keeps the place': async () => {
+    const { mod, w } = world({ state: { live: true, loaded: true, idle: false, lazyPlaying: true, positionSec: 500, session: bookSession() } })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    assert.deepEqual(seekCalls(w), [])
+    w.state = { ...w.state, session: bookSession({ chapters: [] }) }
+    await mod.run('handle', [cmd(CMD.CHAPTER_PREV)])
+    assert.deepEqual(seekCalls(w), [])
+  },
+
+  'chapter skip, audiobook closed (app closed or swiped away): the last book is loaded, paused at its place, then sought to the chapter': async () => {
+    const last = { ...lastBook, chapters: CHAPTERS_BOOK, audioTracks: [{ startOffset: 0, duration: 900 }], duration: 900, currentTime: 125 }
+    const { mod, w } = world({
+      live: true,
+      state: { live: true, loaded: false, idle: false, lazyPlaying: false, positionSec: 0, session: null },
+      data: { serverConnectionConfigs: [{ id: 'c1', address: 'http://a', token: 't1' }], lastServerConnectionConfigId: 'c1', lastPlaybackSession: last },
+      afterLoad: (x) => { x.state = { live: true, loaded: true, idle: false, lazyPlaying: true, positionSec: 125, session: bookSession() } }
+    })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    const seq = w.calls.filter((c) => c.startsWith('player.loadSession') || c === 'player.pauseService' || c.startsWith('player.seekTo'))
+    assert.equal(seq.length, 3, 'load, pause, seek: ' + w.calls.join(' | '))
+    assert.ok(seq[0].startsWith('player.loadSession'), 'the last book is loaded first')
+    assert.equal(seq[1], 'player.pauseService', 'then paused: the watch was not playing')
+    assert.equal(seq[2], 'player.seekTo {"ms":400000,"index":0,"offsetMs":400000}', 'then sought to the next chapter')
+  },
+
+  'chapter skip, audiobook closed with no chapter to go to: nothing is loaded and the place is kept': async () => {
+    const last = { ...lastBook, chapters: CHAPTERS_BOOK, audioTracks: [{ startOffset: 0, duration: 900 }], duration: 900, currentTime: 500 }
+    const { mod, w } = world({
+      live: true,
+      state: { live: true, loaded: false, idle: false, lazyPlaying: false, positionSec: 0, session: null },
+      data: { serverConnectionConfigs: [{ id: 'c1', address: 'http://a', token: 't1' }], lastServerConnectionConfigId: 'c1', lastPlaybackSession: last }
+    })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)]) // at 500 s: the last chapter
+    assert.ok(!w.calls.some((c) => c.startsWith('player.loadSession') || c.startsWith('player.seekTo')), 'no load, no seek: ' + w.calls.join(' | '))
+  },
+
+  'chapter skip, read aloud restored (paused after the app was closed): the skip goes to the core session, not to the audiobook': async () => {
+    const ra = fakeReadAloud({ state: { active: true, restored: true, playing: false, rate: 1, title: 'Dune', updatedAt: 900, chapters: [], currentChapterIndex: -1 } })
+    const { mod, w } = world({ readAloud: ra, state: { live: false, loaded: false, idle: false, session: null } })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    assert.deepEqual(ra.calls, ['skipChapter 1'])
+    assert.ok(!w.calls.some((c) => c.startsWith('player.seekTo')))
+    assert.ok(!w.calls.some((c) => c.startsWith('pebble.tts')))
+  },
+
+  'chapter skip, read aloud playing and paused: both reach the core session, back is -1': async () => {
+    const playing = fakeReadAloud({ state: { active: true, restored: false, playing: true, rate: 1, title: 'Dune', updatedAt: 900, chapters: [], currentChapterIndex: -1 } })
+    const { mod: m1 } = world({ readAloud: playing, state: { live: false, loaded: false, idle: false, session: null } })
+    await m1.run('handle', [cmd(CMD.CHAPTER_PREV)])
+    const paused = fakeReadAloud({ state: { active: true, restored: false, playing: false, rate: 1, title: 'Dune', updatedAt: 900, chapters: [], currentChapterIndex: -1 } })
+    const { mod: m2 } = world({ readAloud: paused, state: { live: false, loaded: false, idle: false, session: null } })
+    await m2.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    assert.deepEqual(playing.calls, ['skipChapter -1'])
+    assert.deepEqual(paused.calls, ['skipChapter 1'])
+  },
+
+  'chapter skip, read aloud with coreRead off: the old path (the native session) gets the skip, the core is not touched': async () => {
+    const ra = fakeReadAloud({ on: false, state: { active: false } })
+    const { mod, w } = world({ readAloud: ra, ttsState: { live: true, playing: true, rate: 1, snapshot: { title: 'Dune', chapter: '', chapterNumber: 0, chapterCount: 0, progress: 1, updatedAt: 900, chapterStart: 0, chapterEnd: 0, session: '{}' } }, state: { live: false, loaded: false, idle: false, session: null } })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    assert.ok(w.calls.includes('pebble.tts.skipChapter {"forward":true}'), w.calls.join(' | '))
+    assert.deepEqual(ra.calls, [])
+  },
+
+  'chapter skip, read aloud with nothing running: no session, nothing is skipped': async () => {
+    const ra = fakeReadAloud({ state: { active: false } })
+    const { mod, w } = world({ readAloud: ra, state: { live: false, loaded: false, idle: false, session: null } })
+    await mod.run('handle', [cmd(CMD.CHAPTER_NEXT)])
+    assert.deepEqual(ra.calls, [])
+    assert.ok(!w.calls.some((c) => c.startsWith('player.seekTo')))
   }
 }
+
+const CHAPTERS_BOOK = [{ title: 'Intro', start: 0, end: 100 }, { title: 'Two', start: 100, end: 400 }, { title: 'Three', start: 400, end: 900 }]
+const bookSession = (over = {}) => ({ displayTitle: 'Book', duration: 900, chapters: CHAPTERS_BOOK, audioTracks: [{ startOffset: 0, duration: 900 }], ...over })
+const cmd = (c) => ({ [KEY.Command.id]: c })
+/** The player calls a chapter skip makes: the seeks (and, for a closed app, the load and pause of the book in seekCalls' caller) */
+const seekCalls = (w) => w.calls.filter((c) => c.startsWith('player.seekTo'))
 
 let failed = 0
 for (const [name, fn] of Object.entries(tests)) {

@@ -9,6 +9,8 @@
 import { createHub } from '../../pebble/hub'
 import * as rules from './dbRules'
 import { progressEndpoint } from './progress'
+import { seekPlan } from './player'
+import { totalDurationMs } from './sleep'
 
 const C = rules.COLLECTIONS
 /** The server answer for the progress before a downloaded book starts: past this the local progress is used */
@@ -72,6 +74,8 @@ export function readAloudTts(readAloud, { db, deviceData }) {
     pause: () => readAloud.pause(),
     /** The watch skips paragraphs, as the native primitive does (TtsPrimitives.skip) */
     skip: (forward) => readAloud.skip('paragraph', forward ? 1 : -1),
+    /** The chapter start the hub asked for (commands 10 and 11): the session's own skip, which knows the EPUB's chapters */
+    skipChapter: (forward) => readAloud.skipChapter(forward ? 1 : -1),
     setRate: (rate) => readAloud.setRate(rate),
     resume: () => readAloud.resume({}),
     /**
@@ -115,6 +119,15 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     return item && item.id ? item : null
   }
   const bound = async () => (await player('bind')).live === true
+  /** Polls until the player holds a loaded book (WAIT_SECONDS at most) */
+  async function waitLoaded() {
+    for (let second = 0; second < WAIT_SECONDS; second++) {
+      const s = await playerState()
+      if (s.live && s.loaded && !s.idle) return true
+      await sleep(1000)
+    }
+    return false
+  }
   const playerState = () => player('getState')
 
   /** Resolves with the answer, or {error} when it is not there within SERVER_CHECK_TIMEOUT_MS */
@@ -195,6 +208,21 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     return { error: 'Open Audiobookshelf on the phone' }
   }
 
+  /** The book played last, loaded from its download or the server (the watch's play with nothing loaded); {error} when it cannot be */
+  async function loadLast() {
+    const last = (await deviceData()).lastPlaybackSession
+    if (!last) return { error: 'Play a book in Selbershelf on the phone first' }
+    const local = await localItemOf(last.localLibraryItem && last.localLibraryItem.id)
+    return startAudio({
+      title: last.displayTitle || '',
+      localItemId: local && local.id,
+      localEpisodeId: last.localEpisodeId,
+      libraryItemId: last.libraryItemId,
+      episodeId: last.episodeId,
+      serverConnectionConfigId: last.serverConnectionConfigId
+    })
+  }
+
   const native = {
     audio: {
       async state() {
@@ -211,22 +239,31 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
           await player('playPause')
           return {}
         }
-        const last = (await deviceData()).lastPlaybackSession
-        if (!last) return { error: 'Play a book in Selbershelf on the phone first' }
-        const local = await localItemOf(last.localLibraryItem && last.localLibraryItem.id)
-        return startAudio({
-          title: last.displayTitle || '',
-          localItemId: local && local.id,
-          localEpisodeId: last.localEpisodeId,
-          libraryItemId: last.libraryItemId,
-          episodeId: last.episodeId,
-          serverConnectionConfigId: last.serverConnectionConfigId
-        })
+        return loadLast()
       },
       pause: () => player('pauseService'),
       async jump(forward) {
         const s = await playerState()
         if (s.live && s.loaded) await player('jump', { forward: !!forward })
+      },
+      /**
+       * The seek the hub asks for (a chapter start, in seconds): the core's seek plan (player.js seekPlan: the clamp and the track)
+       * sent to the player. The book not loaded (the app closed, or its load failed): the book played last is loaded, paused where
+       * it was saved, and then sought, so the saved place is the one the watch chose. Nothing is sought when it cannot be loaded.
+       */
+      async seek(seconds) {
+        if (!(await bound())) return
+        let s = await playerState()
+        if (needsReload(s)) {
+          const r = await loadLast()
+          if (r.error || !r.loading) return
+          if (!(await waitLoaded())) return
+          await player('pauseService')
+          s = await playerState()
+        }
+        if (!s.session) return
+        const plan = seekPlan({ ms: Math.round(seconds * 1000), durationMs: totalDurationMs(s.session), tracks: s.session.audioTracks })
+        await player('seekTo', plan)
       },
       async setSpeed(speed) {
         if (await bound()) await player('setSpeed', { speed })
@@ -256,6 +293,7 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     },
     tts: {
       state: viaCore(() => ttsCore.state(), () => pebble('tts.state')),
+      skipChapter: viaCore((forward) => ttsCore.skipChapter(forward), (forward) => pebble('tts.skipChapter', { forward })),
       playPause: viaCore(() => ttsCore.playPause(), () => pebble('tts.playPause')),
       pause: viaCore(() => ttsCore.pause(), () => pebble('tts.pause')),
       skip: viaCore((forward) => ttsCore.skip(forward), (forward) => pebble('tts.skip', { forward })),

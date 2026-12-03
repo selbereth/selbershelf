@@ -984,3 +984,81 @@ await test('a resume from a saved place speaks the start sentence first, even wi
   assert.ok(saved.length > 0, 'the position is saved as sentences are read')
   assert.ok(saved.every((cfi) => Number(cfi.slice(1)) >= 100), 'the saved place never goes back before the saved one: ' + saved.join(' '))
 })
+
+// ---- chapter skip (the watch's commands 10 and 11): while playing, and while paused or restored. A paused skip moves the saved
+// place to the chapter's start and speaks nothing; a place that cannot be found changes nothing and saves nothing ----
+
+await test('a chapter skip while playing restarts at the next chapter and saves that place at once', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await t.mod.skipChapter(1)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 150)
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c150', 'the new place is saved')
+})
+
+await test('a chapter skip while paused (running, not restored) moves the place without speaking; play starts there', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await t.mod.pause()
+  const restarts = t.native.callsOf('restart').length
+  await t.mod.skipChapter(1)
+  assert.strictEqual(t.mod.state().cfi, 'c150')
+  assert.strictEqual(t.mod.state().playing, false)
+  assert.strictEqual(t.native.callsOf('restart').length, restarts, 'nothing is spoken')
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c150', 'the new place is saved')
+  await t.mod.resume()
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 150, 'play starts at the chapter start')
+})
+
+await test('a chapter skip on a restored paused session (app closed or swiped away) moves and saves the place; nothing is sent', async () => {
+  const t = await setup({ known: true, saved: savedRecord({ playing: false, cfi: 'c40', spine: 1, sentenceId: 40 }) })
+  const emitted = t.emits.length
+  await t.mod.skipChapter(1)
+  const st = t.mod.state()
+  assert.strictEqual(st.cfi, 'c150')
+  assert.strictEqual(st.currentChapterIndex, 1)
+  assert.strictEqual(st.restored, true)
+  assert.strictEqual(st.playing, false)
+  assert.strictEqual(t.native.calls.length, 0, 'nothing sent to native')
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c150', 'the saved place is the chapter start')
+  const pv = t.emits.slice(emitted).find((e) => e.event === 'readAloudPreview')
+  assert.ok(pv, 'the screen gets the sentences of the new place')
+  assert.strictEqual(pv.data.currentId, 150)
+  await t.mod.resume()
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 150, 'play starts at the chapter start')
+})
+
+await test('a chapter skip back while paused: the start of this chapter when the place is past it, else the chapter before', async () => {
+  const t = await setup({ known: true, saved: savedRecord({ playing: false, cfi: 'c160', spine: 2, sentenceId: 160 }) })
+  await t.mod.skipChapter(-1)
+  assert.strictEqual(t.mod.state().cfi, 'c150')
+  await t.mod.skipChapter(-1)
+  assert.strictEqual(t.mod.state().cfi, 'c0', 'at the start of chapter two: chapter one')
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c0')
+})
+
+await test('a chapter skip forward on the last chapter changes nothing and saves nothing', async () => {
+  const t = await setup({ known: true, saved: savedRecord({ playing: false, cfi: 'c160', spine: 2, sentenceId: 160 }) })
+  const before = JSON.stringify(t.dbx.data.get('readAloud/' + KEY))
+  await t.mod.skipChapter(1)
+  assert.strictEqual(t.mod.state().cfi, 'c160')
+  assert.strictEqual(JSON.stringify(t.dbx.data.get('readAloud/' + KEY)), before)
+  assert.strictEqual(t.native.calls.length, 0)
+})
+
+await test('a chapter skip whose chapter place cannot be found (no locations) keeps the saved place', async () => {
+  const t = await setup({ known: false, saved: savedRecord({ playing: false, cfi: 'c40', spine: 1, sentenceId: 40 }) })
+  const before = JSON.stringify(t.dbx.data.get('readAloud/' + KEY))
+  await t.mod.skipChapter(1)
+  assert.strictEqual(t.mod.state().cfi, 'c40')
+  assert.strictEqual(JSON.stringify(t.dbx.data.get('readAloud/' + KEY)), before)
+  assert.strictEqual(t.native.calls.length, 0)
+})
+
+await test('a chapter skip with no session does nothing', async () => {
+  const t = await setup({ known: true })
+  const r = await t.mod.skipChapter(1)
+  assert.strictEqual(r.active, false)
+  assert.strictEqual(t.native.calls.length, 0)
+})
+

@@ -63,17 +63,19 @@ test('a downloaded ebook starts at the server place when the server place is new
   assert.strictEqual(start.localLibraryItemId, 'local_b')
 })
 
-// The watch has no chapter skip (Pebble decision, dropped from the watch 2026-11-19): its skip is the app's own skip amount.
-test('the watch has no chapter skip: skip forward and back are the audiobook jump, never a chapter command', async () => {
-  assert.deepStrictEqual(Object.keys(CMD).sort(), ['BROWSE', 'HELLO', 'PLAY_PAUSE', 'SKIP_BACK', 'SKIP_FORWARD', 'SPEED_DOWN', 'SPEED_UP', 'START_BOOK', 'VOLUME_DOWN', 'VOLUME_UP'])
+// The watch's chapter skip (commands 10 and 11) is merged: next and previous chapter are the chapter start of the audiobook (audio.seek),
+// or of the read-aloud session (tts.skipChapter). Skip forward and back stay the app's own jump amount.
+test('the watch has chapter skip: commands 10 and 11 are chapter starts; skip forward and back are the audiobook jump', async () => {
+  assert.deepStrictEqual(Object.keys(CMD).sort(), ['BOOST_DOWN', 'BOOST_UP', 'BROWSE', 'CHAPTER_NEXT', 'CHAPTER_PREV', 'HELLO', 'PLAY_PAUSE', 'SKIP_BACK', 'SKIP_FORWARD', 'SPEED_DOWN', 'SPEED_UP', 'START_BOOK', 'VOLUME_DOWN', 'VOLUME_UP'])
+  assert.deepStrictEqual([CMD.CHAPTER_NEXT, CMD.CHAPTER_PREV], [10, 11])
   const calls = []
   const rec = (name) => async (...args) => { calls.push([name, ...args]) }
   const native = {
     audio: {
       state: async () => ({ live: true, playing: true, time: 125, speed: 1, lastUpdatedAt: 100, session: { title: 'Book One', duration: 3600, chapters: [{ title: 'Intro', start: 0, end: 100 }, { title: 'Two', start: 100, end: 400 }] } }),
-      jump: rec('audio.jump'), pause: rec('audio.pause'), playPause: rec('audio.playPause'), setSpeed: rec('audio.setSpeed')
+      jump: rec('audio.jump'), seek: rec('audio.seek'), pause: rec('audio.pause'), playPause: rec('audio.playPause'), setSpeed: rec('audio.setSpeed')
     },
-    tts: { state: async () => ({ live: false, playing: false, rate: 1, snapshot: null }), skip: rec('tts.skip') },
+    tts: { state: async () => ({ live: false, playing: false, rate: 1, snapshot: null }), skip: rec('tts.skip'), skipChapter: rec('tts.skipChapter') },
     device: { volume: async () => 5, adjustVolume: rec('device.adjustVolume') },
     api: { get: async () => ({ ok: false, status: 500 }), lastLibraryId: async () => 'lib1' },
     local: { books: async () => [], ebookProgress: async () => null },
@@ -82,9 +84,12 @@ test('the watch has no chapter skip: skip forward and back are the audiobook jum
   const hub = createHub(native)
   await hub.handle({ [KEY.Command.id]: CMD.SKIP_FORWARD })
   await hub.handle({ [KEY.Command.id]: CMD.SKIP_BACK })
+  await hub.handle({ [KEY.Command.id]: CMD.CHAPTER_PREV }) // 25 s into "Two": back to its start
+  await hub.handle({ [KEY.Command.id]: CMD.CHAPTER_NEXT }) // no chapter after "Two"
   const jumps = calls.filter((c) => c[0] === 'audio.jump')
   assert.deepStrictEqual(jumps, [['audio.jump', true], ['audio.jump', false]], 'forward and back are the app jump, one each')
-  assert.ok(!calls.some((c) => /chapter/i.test(c[0])), 'no chapter call reaches native')
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'audio.seek'), [['audio.seek', 100]], 'the chapter command seeks to the chapter start, once')
+  assert.ok(!calls.some((c) => c[0] === 'tts.skipChapter'), 'no read aloud when none is running')
 })
 
 let passed = 0
