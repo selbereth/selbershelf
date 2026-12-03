@@ -45,12 +45,16 @@ object CoreHost {
   @Volatile private var saverAcked = false
   @Volatile private var readyAt = 0L
   private var healthOn = false
+  private var episode = CoreHealth.Episode() // main thread only: the restarts since the last acknowledgement
 
   val isReady get() = ready
 
-  /** The core's saver says it is active (`system.saverActive`), for the current page */
+  /** The core's saver says it is active (`system.saverActive`), for the current page. Ends the failure episode. */
   fun saverActive() {
-    saverAcked = true
+    main.post {
+      saverAcked = true
+      episode = CoreHealth.onAcked()
+    }
   }
 
   /** Runs every [CoreHealth.CHECK_MS] once started; the chain stays for the life of the process */
@@ -69,12 +73,17 @@ object CoreHost {
       active = playbackOrReadAloudActive(),
       ready = ready,
       saverAcked = saverAcked,
-      sinceMs = now - (if (ready) readyAt else startedAt)
+      sinceStartMs = now - startedAt,
+      sinceReadyMs = now - readyAt,
+      failures = episode.failures
     )
     if (problem == CoreHealth.Problem.NONE) return
-    Log.e(TAG, "progress is not being saved: core $problem, restarting the core page")
+    val alert = CoreHealth.shouldAlert(episode)
+    episode = CoreHealth.onRestart(episode)
+    Log.e(TAG, "progress is not being saved: core $problem, restarting the core page (restart ${episode.failures}, next wait ${CoreHealth.waitMs(episode.failures) / 1000} s)")
     restartPage()
-    runCatching { PlayerConnector.service?.alertSyncFailing() } // the same alert as a failed sync: the player shows it
+    // The same alert as a failed sync (the player shows it), once per failure episode
+    if (alert) runCatching { PlayerConnector.service?.alertSyncFailing() }
   }
 
   private fun playbackOrReadAloudActive(): Boolean =
