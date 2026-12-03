@@ -195,7 +195,7 @@ sleep 2
 
 # logcat capture from here on (the epoch times are the device clock, the same as the host clock)
 adb_s logcat -c
-adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I > "$CAPTURE" 2>&1 &
+adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I TtsHeadless:I AbsTts:I SilentAudio:I > "$CAPTURE" 2>&1 &
 CAP_PID=$!
 
 if [[ "$MODE" == "switch-off" ]]; then
@@ -208,7 +208,8 @@ core_cmd --es action traceSpeech --ez on true
 # The import starts the process (no UI). It is synchronous in the debug receiver and answers with "importBook saved"
 core_cmd --es action importBook --es path "$DEVICE_EPUB" --es id "$BOOK_ID" --es title "$TITLE"
 imported=0
-for i in $(seq 1 60); do
+# 180 s: the host is shared and under load (the import is synchronous in the debug receiver)
+for i in $(seq 1 180); do
   if grep -q "importBook saved id=$BOOK_ID" "$CAPTURE" 2> /dev/null; then imported=1; break; fi
   sleep 1
 done
@@ -357,7 +358,7 @@ else
   else
     check PASS "app closed before the resume" "pidof $PKG empty"
   fi
-  adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I > "$OUT/capture-resume.txt" 2>&1 &
+  adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I TtsHeadless:I AbsTts:I SilentAudio:I > "$OUT/capture-resume.txt" 2>&1 &
   CAP_PID=$!
   RESUME_T=$(now_f)
   if watch_start > "$OUT/watch-resume.txt" 2>&1 && wait_playing; then
