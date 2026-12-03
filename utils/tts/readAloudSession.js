@@ -9,11 +9,11 @@ import { createCoreSession } from './coreSession'
 export { ebookMeta, locationsKnown } from './ttsSession'
 
 /**
- * iOS uses the core read-aloud only when this is true. A code constant for now, not a user toggle: it stays false until a simulator
- * run proves playback end to end (ios ReadAloudConnector.swift; the core switch coreRead is read from UserDefaults core.coreRead).
+ * iOS uses the core read-aloud only when this is true. A code constant for now, not a user toggle. It is on because a simulator run
+ * proved playback end to end (ios ReadAloudConnector.swift; the core switch coreRead is read from UserDefaults core.coreRead).
  * Android is not affected: its screen asks the core switch as before.
  */
-export const IOS_USES_CORE_READ_ALOUD = false
+export const IOS_USES_CORE_READ_ALOUD = true
 
 let current = legacy
 let chosen = false

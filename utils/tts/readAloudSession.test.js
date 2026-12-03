@@ -25,9 +25,13 @@ async function choose(opts) {
 }
 
 async function main() {
-  // The constant is off in the code: iOS keeps its own read-aloud and does not even ask the core
-  assert.strictEqual(IOS_USES_CORE_READ_ALOUD, false, 'iOS stays on the old path until a simulator run proves playback')
+  // The constant is on in the code: iOS follows the core switch. Proved on the iOS 18.6 simulator (the debug command runner):
+  // start, advance, pause, resume, skip, back past the window, word highlight, kill and restore, speech in the background
+  assert.strictEqual(IOS_USES_CORE_READ_ALOUD, true, 'iOS uses the core read-aloud, as proved on the simulator')
   let r = await choose({ platform: 'ios', on: true })
+  assert.deepStrictEqual(r, { owned: true, asked: true, usesCore: true })
+  // With the constant overridden off (passed in), iOS keeps its own read-aloud and does not even ask the core
+  r = await choose({ platform: 'ios', on: true, iosUsesCore: false })
   assert.deepStrictEqual(r, { owned: false, asked: false, usesCore: false })
 
   // With the constant on (passed in), iOS follows the core switch
