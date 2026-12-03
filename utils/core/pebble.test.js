@@ -1,7 +1,9 @@
 import assert from 'assert'
 import { execSync } from 'child_process'
+import { readFileSync } from 'fs'
 import { createBridge } from './bridge'
 import { pebbleModule, shouldNudge, needsReload, pickServerConfig, WAIT_SECONDS, SERVER_CHECK_TIMEOUT_MS } from './modules/pebble'
+import { CMD } from '../pebble/protocol'
 
 // Every rule quotes the Kotlin line it ports, from the master commit (the base of this phase). `quote` finds the line by its text and
 // checks it, so a quoted line that drifts from the source fails the test. The line is printed in the test output.
@@ -19,6 +21,10 @@ function quote(file, needle) {
   console.log(`    quoted ${file}:${i + 1}: ${text}`)
   return text
 }
+
+// Primitives the hub calls that the core module does not have yet: the chapter skip (audio.seek, tts.skipChapter) is being added by
+// another agent. Named here so the guard above stays exact for everything else. Remove each name when it lands.
+const NOT_YET_IN_CORE = ['audio.seek', 'tts.skipChapter']
 
 // A fake native side behind the bridge: `world` holds what the connectors answer and what they were asked
 function world(over = {}) {
@@ -48,6 +54,7 @@ function world(over = {}) {
       return {}
     }
     if (connector === 'pebble' && method === 'savedRate') return 1.5
+    if (connector === 'pebble' && method === 'local.books') return []
     if (connector === 'system' && method === 'network') return { connected: w.connected }
     return {}
   }
@@ -73,6 +80,8 @@ function world(over = {}) {
     methods: {
       getDeviceData: async () => w.data,
       getLocalLibraryItem: async ({ id }) => w.locals[id] || {},
+      // the core db's save: the whole device settings record is replaced (the rules fill the defaults in the real one)
+      updateDeviceSettings: async (settings) => { w.calls.push('db.updateDeviceSettings ' + JSON.stringify({ volumeBoost: settings.volumeBoost })); w.data = { ...w.data, deviceSettings: settings }; return w.data },
       syncServerMediaProgressWithLocalMediaProgress: async (a) => { w.calls.push('db.syncServerMediaProgress ' + a.localLibraryItemId); return {} }
     },
     store: {
@@ -90,7 +99,7 @@ function world(over = {}) {
     }
   }
   const sleeps = []
-  const mod = pebbleModule(bridge, { api, server, db, readAloud: over.readAloud || null, sleep: async (ms) => sleeps.push(ms), log: (m) => logs.push(m) })
+  const mod = pebbleModule(bridge, { api, server, db, readAloud: over.readAloud || null, sleep: async (ms) => sleeps.push(ms), log: (m, e) => logs.push(e ? m + ': ' + e.message : m) })
   return { w, bridge, mod, sleeps, logs, has: (s) => w.calls.some((c) => c.startsWith(s)) }
 }
 
@@ -436,6 +445,55 @@ const tests = {
     await mod.run('handle', [{ 0: 1 }]) // CMD.PLAY_PAUSE
     assert.ok(ra.calls.includes('resume'))
     assert.ok(!w.calls.some((c) => c.startsWith('pebble.tts')))
+  },
+
+  // The watch's primitives are the core's own: the hub calls `native.x.y` by name, and a name the real core module does not have
+  // throws inside the hub (every status reply failed that way, the fake native of the tests above had hidden it)
+  'the hub calls only primitives the real core module has': async () => {
+    const { mod } = world()
+    const used = new Set([...readFileSync('utils/pebble/hub.js', 'utf8').matchAll(/\bnative\.(\w+)\.(\w+)\b/g)].map((m) => m[1] + '.' + m[2]))
+    assert.ok(used.size > 10, 'the hub calls its primitives by name')
+    const missing = [...used].filter((name) => typeof ((mod.native[name.split('.')[0]] || {})[name.split('.')[1]]) !== 'function')
+    assert.deepEqual(missing.filter((name) => !NOT_YET_IN_CORE.includes(name)), [])
+  },
+
+  'every watch command is answered by the real core module, with or without read-aloud on': async () => {
+    for (const readAloud of [null, fakeReadAloud({ state: { active: true, playing: true, title: 'Dune', percent: 10, chapters: [], currentChapterIndex: -1 } })]) {
+      // the chapter skips wait for their primitives (NOT_YET_IN_CORE)
+      for (const command of Object.values(CMD).filter((c) => c !== CMD.CHAPTER_NEXT && c !== CMD.CHAPTER_PREV)) {
+        const { mod, logs } = world({ readAloud, data: { serverConnectionConfigs: [], lastServerConnectionConfigId: null, lastPlaybackSession: null, deviceSettings: { volumeBoost: 5 } } })
+        await mod.run('handle', [{ 0: command }])
+        assert.deepEqual(logs.filter((m) => /^(command|watch) failed/.test(m)), [], 'command ' + command + ' failed inside the hub: ' + logs.join(' | '))
+      }
+    }
+  },
+
+  // The volume boost is one device setting, owned by the core db: the watch changes it in steps of 5 dB from 0 to 40, for an
+  // audiobook and for read aloud alike, and every change is saved through the core db (no copy kept by native)
+  'volume boost: steps of 5 dB between 0 and 40, saved once in the core db, the same for an audiobook and for read aloud': async () => {
+    const sentBoost = (w) => {
+      const send = w.calls.filter((c) => c.startsWith('pebble.pebble.send ')).pop()
+      return JSON.parse(send.slice('pebble.pebble.send '.length)).items.find(([id]) => id === 20)[2]
+    }
+    for (const readAloud of [null, fakeReadAloud({ state: { active: true, playing: true, title: 'Dune', percent: 10, chapters: [], currentChapterIndex: -1 } })]) {
+      const { mod, w, has } = world({ readAloud, data: { serverConnectionConfigs: [], lastServerConnectionConfigId: null, lastPlaybackSession: null, deviceSettings: { volumeBoost: 0 } } })
+      await mod.run('handle', [{ 0: CMD.BOOST_UP }])
+      assert.strictEqual(w.data.deviceSettings.volumeBoost, 5)
+      await mod.run('handle', [{ 0: CMD.BOOST_UP }])
+      assert.strictEqual(w.data.deviceSettings.volumeBoost, 10)
+      assert.strictEqual(sentBoost(w), 10, 'the status the watch gets shows the new boost')
+      w.data = { ...w.data, deviceSettings: { volumeBoost: 40 } }
+      await mod.run('handle', [{ 0: CMD.BOOST_UP }])
+      assert.strictEqual(w.data.deviceSettings.volumeBoost, 40, 'the top step is 40 dB')
+      await mod.run('handle', [{ 0: CMD.BOOST_DOWN }])
+      assert.strictEqual(w.data.deviceSettings.volumeBoost, 35)
+      w.data = { ...w.data, deviceSettings: { volumeBoost: 0 } }
+      await mod.run('handle', [{ 0: CMD.BOOST_DOWN }])
+      assert.strictEqual(w.data.deviceSettings.volumeBoost, 0, 'the bottom step is 0 (off)')
+      assert.strictEqual(w.calls.filter((c) => c.startsWith('db.updateDeviceSettings')).length, 5)
+      assert.ok(!has('pebble.device.setBoost') && !has('pebble.device.boost'), 'native keeps no copy of the boost')
+      if (readAloud) assert.deepEqual(readAloud.calls, [], 'read aloud is not touched by a boost change')
+    }
   }
 }
 

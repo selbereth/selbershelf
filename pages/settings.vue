@@ -505,6 +505,10 @@ export default {
       const item = this.volumeBoostItems.find((i) => i.value === this.settings.volumeBoost)
       return item?.text || 'Error'
     },
+    /** The boost the core saved: the watch changes it too, so the screen follows the store rather than keeping its own */
+    storeVolumeBoost() {
+      return this.$store.state.deviceData?.deviceSettings?.volumeBoost || 0
+    },
     moreMenuItems() {
       if (this.moreMenuSetting === 'shakeSensitivity') return this.shakeSensitivityItems
       else if (this.moreMenuSetting === 'hapticFeedback') return this.hapticFeedbackItems
@@ -540,6 +544,11 @@ export default {
       if (this.moreMenuSetting === 'shakeSensitivity') return this.settings.shakeSensitivity
       if (this.moreMenuSetting === 'hapticFeedback') return this.settings.hapticFeedback
       return null
+    }
+  },
+  watch: {
+    storeVolumeBoost(value) {
+      this.settings.volumeBoost = value
     }
   },
   methods: {

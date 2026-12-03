@@ -47,6 +47,8 @@ class ReadAloudQueue(
   private var history: List<ReadAloudSentence> = emptyList()
   /** pending[0 until handed] went to the engine in the current generation */
   private var handed = 0
+  /** The audio session the sentences the engine holds were given (the volume boost), null for the engine's default one */
+  private var handedSession: Int? = null
   /** The sentence to pause before (readAloud.pauseBefore), null for none. Taken once: the pause clears it */
   private var pauseBeforeId: Int? = null
   private var streamDone = false
@@ -136,6 +138,20 @@ class ReadAloudQueue(
     synchronized(lock) {
       this.rate = rate
       speech.configure(rate, 1f, voiceId, lang)
+    }
+  }
+
+  /**
+   * The volume boost was saved (the core's setting, read by [sessionFor]). The gain is applied at once to the speech in the boost
+   * session. When the boost needs another session (on, or off) the sentence being spoken starts again in that session. Paused: nothing
+   * is spoken, the next play asks for the session.
+   */
+  fun boostChanged() {
+    synchronized(lock) {
+      val session = sessionFor()
+      if (handed == 0 || session == handedSession) return
+      dropSpeech()
+      feed()
     }
   }
 
@@ -257,7 +273,9 @@ class ReadAloudQueue(
     if (pauseHereLocked()) return
     while (handed < pending.size && pending[handed].sentence.id != pauseBeforeId) {
       val p = pending[handed++]
-      speech.speak("$generation:${p.seq}", p.sentence.text, sessionFor())
+      val session = sessionFor()
+      handedSession = session
+      speech.speak("$generation:${p.seq}", p.sentence.text, session)
     }
   }
 
