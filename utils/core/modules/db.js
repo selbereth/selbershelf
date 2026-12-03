@@ -462,5 +462,12 @@ export function dbModule(bridge, { log = console.log, now = () => Date.now(), em
     return result
   }, { write: true })
 
-  return { methods, store, serial, start, addSyncEvent, addPlaybackEvent, now, startup: () => serial(() => methods.startup({})) }
+  /**
+   * The fallback of applyDownloadedMediaProgress: native could not get the answer in time (a queued call is dropped after its timeout,
+   * CoreHost), so it sends the same arguments as an event, which the core keeps until it runs. Same rule, same write, once in order.
+   */
+  const onDownloadedMediaProgress = (args) =>
+    serial(() => methods.applyDownloadedMediaProgress(args || {})).catch((e) => log('db: downloaded media progress failed: ' + e.message))
+
+  return { methods, store, serial, start, addSyncEvent, addPlaybackEvent, now, onDownloadedMediaProgress, startup: () => serial(() => methods.startup({})) }
 }

@@ -20,7 +20,6 @@ import org.json.JSONObject
 /** Creates local-library records from a completed download manifest. */
 class FolderScanner(private val ctx: Context) {
   private val tag = "FolderScanner"
-  private val TIMEOUT_MS = 10000L
 
   data class DownloadItemScanResult(
           val localLibraryItem: LocalLibraryItem,
@@ -240,11 +239,16 @@ class FolderScanner(private val ctx: Context) {
 
   /**
    * Asks the core to apply the download's server progress (db.applyDownloadedMediaProgress: newer wins, the row is created when
-   * missing). Blocks until the core answers or the timeout passes, so it runs on the scanner's background thread. Null when there is
-   * no answer: nothing is written then and the next server sync may bring the progress.
+   * missing). Blocks until the core answers or the timeout passes, so it runs on the scanner's background thread. A queued call is
+   * dropped after its timeout (CoreHost), so when there is no answer the same arguments go to the core as an event, which it keeps
+   * until it runs: the progress is applied once, eventually, and native writes nothing itself. Returns the row, or null when the
+   * core has not answered yet.
    */
   private fun applyDownloadedMediaProgress(args: JSONObject): LocalMediaProgress? {
-    if (Looper.myLooper() == Looper.getMainLooper()) return null
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      CoreHost.emit("core", "downloadedMediaProgress", args)
+      return null
+    }
     val latch = CountDownLatch(1)
     val answer = AtomicReference<String?>(null)
     CoreHost.callUp("core", "db.applyDownloadedMediaProgress", args, TIMEOUT_MS) { ok, json ->
@@ -252,17 +256,29 @@ class FolderScanner(private val ctx: Context) {
       latch.countDown()
     }
     latch.await(TIMEOUT_MS + 2000L, TimeUnit.MILLISECONDS)
-    val row = try {
-      JSONObject(answer.get() ?: return null).optJSONObject("localMediaProgress") ?: return null
-    } catch (e: Exception) {
-      Log.e(tag, "Bad answer from the core for download progress: ${e.message}")
+    val json = answer.get()
+    if (json == null) {
+      Log.w(tag, "The core did not answer download progress in time: sent as an event to be applied later")
+      CoreHost.emit("core", "downloadedMediaProgress", args)
       return null
     }
-    return try {
-      jacksonObjectMapper().readValue(row.toString(), LocalMediaProgress::class.java)
-    } catch (e: Exception) {
-      Log.e(tag, "Could not read the core's download progress: ${e.message}")
-      null
+    return parseAppliedProgress(json)
+  }
+
+  companion object {
+    private const val TIMEOUT_MS = 10000L
+
+    /** The `localMediaProgress` row of the core's answer to db.applyDownloadedMediaProgress, or null (no row, bad JSON) */
+    @JvmStatic
+    fun parseAppliedProgress(json: String): LocalMediaProgress? {
+      val mapper = jacksonObjectMapper()
+      return try {
+        val row = mapper.readTree(json)?.get("localMediaProgress")
+        if (row == null || row.isNull) null else mapper.treeToValue(row, LocalMediaProgress::class.java)
+      } catch (e: Exception) {
+        Log.e("FolderScanner", "Could not read the core's download progress: ${e.message}")
+        null
+      }
     }
   }
 

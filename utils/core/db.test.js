@@ -234,6 +234,20 @@ const tests = {
     assert.strictEqual(nothing.localMediaProgress.currentTime, 300)
     assert.deepStrictEqual(await t.call('applyDownloadedMediaProgress', { id: 'zz', localLibraryItemId: 'zz', progress: server(undefined) }), { localMediaProgress: null })
   },
+  async 'the fallback event (native timed out waiting) applies the same newer-wins rule, once'() {
+    const t = setup()
+    t.put('localLibraryItems', 'l1', book('l1'))
+    const link = { serverConnectionConfigId: 'cfg', serverAddress: 'https://s', serverUserId: 'u', libraryItemId: 'li-l1', episodeId: null }
+    const args = (lastUpdate, currentTime) => ({ id: 'l1', localLibraryItemId: 'l1', localEpisodeId: null, link, progress: { libraryItemId: 'li-l1', duration: 100, progress: 0.5, currentTime, isFinished: false, ebookLocation: null, ebookProgress: null, lastUpdate, startedAt: 1, finishedAt: null, episodeId: null } })
+    await t.mod.onDownloadedMediaProgress(args(5, 50))
+    assert.strictEqual(t.get('localMediaProgress', 'l1').currentTime, 50)
+    await t.mod.onDownloadedMediaProgress(args(3, 9))
+    assert.strictEqual(t.get('localMediaProgress', 'l1').currentTime, 50, 'older event does not move it back')
+    await t.mod.onDownloadedMediaProgress(args(5, 50))
+    assert.strictEqual(t.get('localMediaProgress', 'l1').currentTime, 50)
+    await t.mod.onDownloadedMediaProgress(args(8, 80))
+    assert.strictEqual(t.get('localMediaProgress', 'l1').currentTime, 80)
+  },
   async 'a finished download: ebook-only progress is created and a newer ebook position replaces the local one'() {
     const t = setup()
     t.put('localLibraryItems', 'e1', book('e1', { mediaType: 'book', media: { duration: 0 } }))

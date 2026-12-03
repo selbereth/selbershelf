@@ -263,6 +263,9 @@ public class AbsDownloader: CAPPlugin, CAPBridgedPlugin, URLSessionDownloadDeleg
                 CoreHost.shared.callUp("core", "db.applyDownloadedMediaProgress", args, timeoutMs: 10000) { ok, json in
                     if ok, let row = CoreHost.parse(json)["localMediaProgress"] as? [String: Any] {
                         statusNotification["localMediaProgress"] = row
+                    } else if !ok {
+                        // A queued call is dropped after its timeout: the same arguments go to the core as an event, applied once it runs
+                        CoreHost.shared.emit("core", "downloadedMediaProgress", args)
                     }
                     self?.notifyListeners("onItemDownloadComplete", data: statusNotification)
                 }

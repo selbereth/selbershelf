@@ -34,6 +34,8 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   const emitToUi = (event, data = {}) => bridge.call('ui', 'emit', { event, data }).catch(() => {})
 
   const db = dbModule(bridge, { log, now, emitToUi })
+  // Native's fallback for a download's server progress when the answer did not come in time (db.applyDownloadedMediaProgress)
+  bridge.on('core', 'downloadedMediaProgress', (d) => db.onDownloadedMediaProgress(d))
   const api = apiModule(bridge, { log, db })
   const sync = syncModule(bridge, { log, db, api })
   const progress = progressModule(bridge, { api, db })
