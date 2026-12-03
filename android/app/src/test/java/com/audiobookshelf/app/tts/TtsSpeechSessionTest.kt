@@ -4,7 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Read aloud plays in its own audio session only while the volume boost is on (TtsController.speechSessionId) */
+/** Read aloud plays in its own audio session only while the volume boost is on (ReadAloudPrefs.usesBoostSession, SpeechBoost) */
 class TtsSpeechSessionTest {
   @Test fun noBoostKeepsTheEnginesDefaultSession() {
     assertFalse(ReadAloudPrefs.usesBoostSession(0))

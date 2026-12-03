@@ -4,7 +4,7 @@
  *   'web'    the WebView's localStorage, read by the screen (utils/tts/readAloudImport.js): ttsLastSession and ttsRate
  *            (utils/tts/ttsSession.js), ebookHistory-<itemId> (utils/ebookHistory.js)
  *   'native' the Android preferences, read by the core at start (readAloud.js, through the `tts` connector): tts_snapshot.session
- *            (TtsSnapshot.kt) and tts_prefs.rate (TtsController.kt). The watch can start a book with no screen, so this runs at
+ *            (TtsSnapshot.kt) and tts_prefs.rate (ReadAloudPrefs.kt). The watch can start a book with no screen, so this runs at
  *            every core start until it has run once. iOS has neither store.
  *
  * Rules: each source runs once (its marker is written last, in the collection readAloud). The session is written only when the core

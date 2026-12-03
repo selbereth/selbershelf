@@ -85,7 +85,6 @@ def guard():
 
 
 def setup(epub, audio):
-    sh(f"am broadcast -n {CORE_RX} --es action coreRead --ez on true")
     sh(f"am broadcast -n {CORE_RX} --es action traceSpeech --ez on true")
     adb("push", epub, DEVICE_EPUB, timeout=120)
     adb("push", audio, DEVICE_AUDIO, timeout=120)

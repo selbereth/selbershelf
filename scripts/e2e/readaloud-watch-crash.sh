@@ -2,19 +2,18 @@
 #
 # Read-aloud crash e2e on the Android emulator (debug build, no server).
 #
-#   scripts/e2e/readaloud-watch-crash.sh [kill9|switch-off|renderer-crash] [--seconds N] [--no-install] [--out DIR]
+#   scripts/e2e/readaloud-watch-crash.sh [kill9|renderer-crash] [--seconds N] [--no-install] [--out DIR]
 #
-# kill9           the main run: read-aloud with the core switch on, the process is hard-killed with `run-as <pkg> kill -9`
-# switch-off      the same run with the core read-aloud switch OFF (the old path), same checks, same kill -9
+# kill9           the main run: read-aloud (the core's, on Android), the process is hard-killed with `run-as <pkg> kill -9`
 # renderer-crash  `am crash` on the package: this only crashes the core's WebView renderer (CoreHost "renderer gone"); the process
 #                 must stay alive, and the script records whether speech continues by itself (then the watch resume with the app open)
 #
 # Steps, each reported as PASS, FAIL or INFO with the numbers:
-#   1 setup: install the debug APK (unless --no-install), switches (coreRead, traceSpeech), import the EPUB through the debug
+#   1 setup: install the debug APK (unless --no-install), the trace switch (traceSpeech), import the EPUB through the debug
 #     receiver (the book id starts with "local", so the UI-open cleanup keeps its progress), force-stop, check pidof is empty
 #   2 start read-aloud with the watch commands only (browse level 0, browse level 1, start book): the book plays
 #   3 the run (default 300 s) with the screen off, no UI: the process is sampled every 30 s (CoreDebug readBack)
-#   4 crash: kill -9 (kill9, switch-off) or am crash (renderer-crash). kill -9: pidof must be empty; whether it restarts by itself
+#   4 crash: kill -9 (kill9) or am crash (renderer-crash). kill -9: pidof must be empty; whether it restarts by itself
 #     is recorded. renderer-crash: the process must stay alive; whether speech continues by itself is recorded
 #   5 saved state, store pulled with run-as right after the crash (app not started): the local ebook position 0..15 s behind the
 #     last spoken sentence and never ahead; the session record 0..3 s behind; the percents within 1 point. The silent gap before the
@@ -51,8 +50,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 case "$MODE" in
-  kill9|switch-off|renderer-crash) ;;
-  *) echo "mode must be kill9, switch-off or renderer-crash" >&2; exit 2 ;;
+  kill9|renderer-crash) ;;
+  *) echo "mode must be kill9 or renderer-crash" >&2; exit 2 ;;
 esac
 [[ "$RUN_SECONDS" =~ ^[0-9]+$ ]] || { echo "--seconds must be a number" >&2; exit 2; }
 
@@ -243,14 +242,9 @@ check INFO "clock offset (host minus device)" "$OFFSET s, from the probes in $OU
 
 # logcat capture from here on (the epoch times are the device clock)
 adb_s logcat -c
-adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I TtsHeadless:I AbsTts:I SilentAudio:I > "$CAPTURE" 2>&1 &
+adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I SilentAudio:I > "$CAPTURE" 2>&1 &
 CAP_PID=$!
 
-if [[ "$MODE" == "switch-off" ]]; then
-  core_cmd --es action coreRead --ez on false
-else
-  core_cmd --es action coreRead --ez on true
-fi
 core_cmd --es action traceSpeech --ez on true
 
 # The import starts the process (no UI). It is synchronous in the debug receiver and answers with "importBook saved"
@@ -403,7 +397,7 @@ else
   else
     check PASS "app closed before the resume" "pidof $PKG empty"
   fi
-  adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I TtsHeadless:I AbsTts:I SilentAudio:I > "$OUT/capture-resume.txt" 2>&1 &
+  adb -s "$SERIAL" logcat -v epoch -s CoreHost:I CoreDebug:I PebbleListenerService:I PebbleDebug:I AndroidSpeech:I SilentAudio:I > "$OUT/capture-resume.txt" 2>&1 &
   CAP_PID=$!
   RESUME_T=$(now_f)
   if watch_start > "$OUT/watch-resume.txt" 2>&1 && wait_playing; then

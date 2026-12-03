@@ -3,10 +3,10 @@
  * The core decides the session, the sentence list, the cursor, the position, the percent, the speed, the chapters, the seeks, the
  * history and what is saved.
  *
- * The switch `system.flags` {coreRead} (default OFF) turns the module on; with it off every method answers {off: true}, nothing is
- * sent to native and nothing is saved. Today's read-aloud (utils/tts/ttsSession.js and TtsController.kt) is untouched. With it on, the
- * Pebble watch's read-aloud primitives are this module too (modules/pebble.js readAloudTts: the snapshot, play/pause, skips, speed,
- * start and resume), so the watch never reaches the native snapshot or a hidden page for read-aloud.
+ * The flag `system.flags` {coreRead} turns the module on. Android always answers it on (no switch); iOS and the browser do not, so with it
+ * off every method answers {off: true}, nothing is sent to native and nothing is saved, and the screen's own read-aloud
+ * (utils/tts/ttsSession.js) runs there. With it on, the Pebble watch's read-aloud primitives are this module too (modules/pebble.js
+ * readAloudTts: the snapshot, play/pause, skips, speed, start and resume), so the watch never reaches the native snapshot or a hidden page.
  *
  * NATIVE CONTRACT (implemented in android/.../core/ReadAloudConnector.kt and the TtsService queue; the events are ReadAloudEvents).
  * The connector is `readAloud`, not `tts`: `tts` is the live connector
@@ -1531,7 +1531,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return importOldData({ db, source, payload: payload || {}, device, now: now() })
   }
 
-  /** The Android native values (TtsSnapshot.session, TtsController.savedRate). Both reads must answer, or nothing is marked and the next start tries again */
+  /** The Android native values (TtsSnapshot.session, ReadAloudPrefs.savedRate). Both reads must answer, or nothing is marked and the next start tries again */
   async function importNative() {
     if (await importDoneOf('native')) return { done: true, source: 'native' }
     let snap

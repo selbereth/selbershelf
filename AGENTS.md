@@ -38,8 +38,8 @@ into the ignored `dist/`). Registered connectors (`CoreConnectors.swift`, the li
 `diagnostics`, `book`.
 
 **Screens call the core** through `plugins/capacitor/AbsCore.js`: `callCore(method, args)` and `onCore(handler)`. `readAloud.js` `serveUi()`
-(line ~1048) registers the `readAloud.*` commands the screen uses. With `coreRead` off every one answers `{off: true}` and the screen keeps its own
-read-aloud.
+(line ~1048) registers the `readAloud.*` commands the screen uses. Where the core does not own read-aloud (iOS and the browser: no `coreRead`
+flag in `system.flags`) every one answers `{off: true}` and the screen keeps its own read-aloud (`utils/tts/ttsSession.js`).
 
 ## Adding a feature
 
@@ -52,7 +52,7 @@ read-aloud.
    `debug` case in `CoreDebugReceiver.kt`; on iOS a name in `CoreSwitch` (`CoreConnectors.swift`). The old path stays until its switch is removed.
 6. **Tests**: `utils/core/<name>.test.js` (`npm run test:core` runs every `utils/core/*.test.js`). A Kotlin decision also gets a unit test in
    `android/app/src/test/`.
-7. **Bundles**: `npm run build:core` (or `npm run sync`), then commit the rebuilt `android/app/src/main/assets/{core,pebble-hub,tts-headless}/`
+7. **Bundles**: `npm run build:core` (or `npm run sync`), then commit the rebuilt `android/app/src/main/assets/{core,pebble-hub}/`
    (tracked). `dist/` is generated and ignored.
 
 **Example: auto-rewind after a pause** (Phase 9, slice 1). Logic: `utils/core/modules/player.js` (ported from `PlayerListener.kt`; the header
@@ -74,26 +74,28 @@ does not seek back while the switch is on, so the seek is not done twice.
 | `corePlayer` | on | auto-rewind after a pause (`player.js`) | `PlayerListener.kt` |
 | `coreTts` | on | read-aloud sleep timer (`tts.js`) | `TtsService.kt` |
 | `coreCast` | **off** | Cast player switch and device volume (`cast.js`) | Kotlin. Off on purpose: `CoreSwitch.kt` says the switch must be done before `preparePlayer` goes on, and the player switch is answered asynchronously |
-| `coreRead` | **off** | read-aloud session (`readAloud.js`) | `TtsController.kt` and `utils/tts/ttsSession.js` |
+| `coreRead` | not a switch | read-aloud (`readAloud.js`) is always the core's on Android (`CoreSwitch.READ_ALOUD_IN_CORE`, reported as `coreRead: true` in `system.flags`). A stored `coreRead` override is ignored. iOS and the browser do not report it and keep `utils/tts/ttsSession.js` | (removed on Android) |
 
-`coreRead` on also routes the watch's read-aloud to the core (`CoreSwitch.pebbleRunsInCore`).
+`coreRead` is the only flag that is not a switch: iOS and the browser do not answer it. On Android the watch's logic runs in the core always
+(`PebbleHost.call` routes to `CorePebble`), so `corePebble` no longer chooses there.
 
 **iOS** (`CoreConnectors.swift`, `CoreSwitch`): `core.<name>` in UserDefaults, default off, read once per process (`freeze()`). Switchable:
 `coreSleep`, `coreUi`, `corePebble`, `coreDownload`, `coreCast`. Always on, not switches: `coreSaver`, `corePlayer`. No `coreTts` or `coreRead`.
 
 ## Not in the core yet (do not assume the migration is finished)
 
-- **Read-aloud (EPUB) runs the old path while `coreRead` is off, which is the default**: `utils/tts/ttsSession.js` in the UI, `TtsController.kt`,
-  `TtsService.kt`, and the hidden page `utils/tts/headless` (`TtsHeadless.kt`). `readAloud.js` is the new one.
-- **Hidden pages**: `pebble-hub` (`PebbleHost.kt`, `utils/pebble/entry.js`) runs the watch logic while `corePebble` is off and `coreRead` is off.
-  `tts-headless` runs the old read-aloud.
-- **Progress writes outside the core**: `utils/ownership-allowlist.json` lists 21 groups (32 lines), each with a reason: the readers (`EpubReader`,
+- **Read-aloud (EPUB) on iOS and in the browser runs the old JS path**: `utils/tts/ttsSession.js`, `plugins/capacitor/AbsTts.js`, and on iOS
+  `ios/App/App/plugins/AbsTts.swift`. Android has no old path any more (the Kotlin sentence store, the hidden page and the `AbsTts` plugin are deleted).
+  `readAloud.js` is the core's; on iOS it is not yet (no connector there).
+- **Hidden pages**: `pebble-hub` (`PebbleHost.kt`, `utils/pebble/entry.js`) is no longer reached on Android (the watch runs in the core there, see the
+  table above). Its code is kept until the owner decides; its tts primitives are gone, so the page has no read-aloud.
+- **Progress writes outside the core**: `utils/ownership-allowlist.json` lists 19 groups (27 lines), each with a reason: the readers (`EpubReader`,
   `PdfReader`, `ComicReader`), `ItemMoreMenuModal`, the podcast episode rows and page, `plugins/db.js`, `utils/ebookProgress.js`,
-  `utils/tts/ttsSession.js`, and native `MediaProgressSyncer.kt`, `DbManager.kt`, `AudioPrimitives.kt`, `TtsHeadless.kt`, iOS `AbsDatabase.swift`.
+  `utils/tts/ttsSession.js`, and native `MediaProgressSyncer.kt`, `DbManager.kt`, `AudioPrimitives.kt`, iOS `AbsDatabase.swift`.
   The list only shrinks.
 - **iOS**: the switches above are off unless set. No read-aloud and no watch on iOS (no `tts`, `readAloud` or `pebble` connector). EPUB reading
   is not offered (`entry.js`: the iOS core has no document to load the bundle).
-- **Not a switch**: the old paths listed above still exist and run whenever their switch is off.
+- **Old paths still in use**: the iOS and browser read-aloud JS above, and the `pebble-hub` page code. Do not add to them.
 
 Do not add logic to an old path. If one must change, say why in the commit message and in the report.
 
@@ -111,7 +113,7 @@ Do not add logic to an old path. If one must change, say why in the commit messa
 ## Build and run
 
 ```sh
-npm run sync          # build:tts-headless, build:pebble-hub, build:core, nuxt generate, build:core-ios, cap sync
+npm run sync          # build:pebble-hub, build:core, nuxt generate, build:core-ios, cap sync
 ```
 
 - Android debug APK (`applicationIdSuffix .debug`, `build.gradle:66`, so package `com.selbereth.audiobookshelf.debug`):
@@ -163,14 +165,14 @@ The meaning of every message is in `utils/pebble/protocol.js` (keys, commands, s
 `utils/pebble/hub.js`, shared by `pebble.js` (core) and `entry.js` (the hidden page). Its primitives are listed at the top of `hub.js`.
 
 - Android transport: `android/app/src/main/java/com/audiobookshelf/app/pebble/`: `PebbleListenerService.kt` (PebbleKit 2 messages in and out),
-  `PebbleHost.kt` (the hidden page, used while `corePebble` and `coreRead` are off), `CorePebble.kt` (the core, when they are on),
-  `PebbleProtocol.kt` (the UUID and the numbers), `PebblePrimitives.kt`, `AudioPrimitives.kt`, `TtsPrimitives.kt`.
+  `PebbleHost.kt` (routes to the core; its hidden page code is no longer reached), `CorePebble.kt` (the core: the watch's logic on Android),
+  `PebbleProtocol.kt` (the UUID and the numbers), `PebblePrimitives.kt`, `AudioPrimitives.kt`.
 - iOS has no Pebble code.
 - Keep in sync with the watch repo: the UUID (`protocol.js` and the watch `package.json` `uuid`), the message keys (`protocol.js` `KEY` and the watch
   `messageKeys`), the command and state numbers (`protocol.js` `CMD` and `STATE`, and the `CMD_*`/`STATE_*` defines in the watch `src/c/main.c`),
   and the Android app ids (the watch `companionApp.android.apps`, debug id first).
 - Chapter skip (commands 10 and 11) and volume boost (12 up, 13 down, 5 dB steps, 0 to 40): the hub (`hub.js`) decides; the audiobook seeks
-  the player, read aloud goes to the core session (`tts.skipChapter` and `ttsSession` on the old path). The boost is the device setting
+  the player, read aloud goes to the core session (on Android; iOS and the browser use `ttsSession`). The boost is the device setting
   `volumeBoost` in the core db. Tested in `utils/core/pebble.test.js` and `utils/pebble/regression.test.js`.
 - Try the phone side without a watch: `adb shell am broadcast -n <pkg>/com.audiobookshelf.app.pebble.PebbleDebugReceiver --ei command <n>`
   (0 hello, 1 play or pause, 2 skip ahead, 3 skip back, 4 and 5 volume, 6 and 7 speed, 8 browse, 9 start a book, 10 and 11 chapter,
