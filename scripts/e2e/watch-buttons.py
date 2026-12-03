@@ -44,14 +44,23 @@ STATE = {0: "NOTHING", 1: "PAUSED", 2: "PLAYING", 3: "LOADING", 4: "ERROR"}
 CMD_HELLO, CMD_PLAY, CMD_BROWSE, CMD_START = 0, 1, 8, 9
 CMD_CH_NEXT, CMD_CH_PREV, CMD_BOOST_UP, CMD_BOOST_DOWN = 10, 11, 12, 13
 CMD_SPEED_UP, CMD_SPEED_DOWN = 6, 7
+CMD_SKIP_FORWARD, CMD_SKIP_BACK = 2, 3  # read-aloud: paragraph forward and back (the audiobook: 30 s skips)
+KIND_AUDIO, KIND_EPUB = 0, 1  # key 9 (Kind) in the status
 PREFIX = "Not connected to the Pebble app: "
 FAILURE_RX = re.compile(r"command failed|watch failed|Could not do that|FATAL EXCEPTION")
 
 
 def adb(*args, timeout=60):
-    """adb on the emulator only, with a timeout; stdout as text"""
-    result = subprocess.run([ADB, "-s", SERIAL, *args], capture_output=True, timeout=timeout)
-    return result.stdout.decode("utf-8", "replace").replace("\r", "")
+    """adb on the emulator only, with a timeout; stdout as text. A call that hangs (the emulator went offline for a moment)
+    is tried once more after a pause; a second hang is raised."""
+    for attempt in (1, 2):
+        try:
+            result = subprocess.run([ADB, "-s", SERIAL, *args], capture_output=True, timeout=timeout)
+            return result.stdout.decode("utf-8", "replace").replace("\r", "")
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                raise
+            time.sleep(10)
 
 
 def sh(command, timeout=60):
@@ -187,19 +196,42 @@ class Report:
 
 
 def start_book(w, kind):
-    """The watch's way in: the home list (browse level 0 fills the phone's shelves), the book's shelf, then start it"""
-    w.send(CMD_BROWSE, wait=3, level=0, shelf=0, item=0)
-    listing = [a for a in w.send(CMD_BROWSE, wait=3, level=1, shelf=0, item=0) if 13 in a]
-    labels = (listing[-1][13] or "").split("\n") if listing else []
-    if TITLE[kind] not in labels:
-        return None, f"{TITLE[kind]} not in the list {labels}"
-    index = labels.index(TITLE[kind])
-    w.send(CMD_START, wait=4, shelf=0, item=index, format=255)
-    for _ in range(25):
-        status = w.status(wait=3.0)
-        if status and status.get(1) == 2:
-            return status, f"playing after {index=}"
-    return status, "no PLAYING reply within the wait"
+    """The watch's way in: the home list (browse level 0 fills the phone's shelves), the book's shelf, then start it.
+    START names a row by its index in the phone's list, and that order has not been stable between runs, so the
+    book is identified by its title in the status: a start that played another book is browsed again and retried."""
+    note = ""
+    for attempt in range(3):
+        w.send(CMD_BROWSE, wait=3, level=0, shelf=0, item=0)
+        listing = [a for a in w.send(CMD_BROWSE, wait=3, level=1, shelf=0, item=0) if 13 in a]
+        labels = (listing[-1][13] or "").split("\n") if listing else []
+        if TITLE[kind] not in labels:
+            return None, f"{TITLE[kind]} not in the list {labels}"
+        index = labels.index(TITLE[kind])
+        w.send(CMD_START, wait=4, shelf=0, item=index, format=255)
+        status = None
+        for _ in range(25):
+            status = w.status(wait=3.0)
+            if status and status.get(1) == 2:
+                break
+        if not status or status.get(1) != 2:
+            note = f"no PLAYING reply within the wait (attempt {attempt + 1}, index {index})"
+            continue
+        kind_ok = status.get(9) == (KIND_EPUB if kind == "epub" else KIND_AUDIO)
+        if status.get(2) == TITLE[kind] and kind_ok:
+            return status, f"playing after index={index} (attempt {attempt + 1}, list {labels})"
+        note = f"started {status.get(2)!r} kind {status.get(9)} for {TITLE[kind]} at index {index} of {labels} (attempt {attempt + 1})"
+    return None, note
+
+
+def to_chapter_start(w, kind, status):
+    """Back to chapter 1 at its start (a scenario starts from the same place, whatever the last run saved).
+    Chapter previous at the start of a chapter goes one back, so the presses are spaced out; stops at chapter 1 at 0."""
+    for _ in range(12):
+        if status and status.get(6) == 1 and (status.get(10) or 0) <= 1:
+            return status
+        reply = [a for a in w.send(CMD_CH_PREV, wait=2.5) if 1 in a]
+        status = reply[-1] if reply else status
+    return status
 
 
 def swipe_away(report, scenario):
@@ -234,10 +266,15 @@ def run_scenario(report, kind, state):
         return
     report.check(name, "start the book (watch browse, then start)", "PLAYING", decode(status), True)
     time.sleep(8)
+    status = to_chapter_start(w, kind, status)
+    report.check(name, "normalise: chapter 1 at its start (scenario start point)", "chapter 1, position 0",
+                 decode(status) if status else "no reply", bool(status) and status.get(6) == 1 and (status.get(10) or 0) <= 1)
 
     if state == "b":
         replies = [a for a in w.send(CMD_PLAY, wait=3) if 1 in a]
         expect_state(report, name, "pause (command 1)", replies[-1] if replies else None, 1)
+        shown = replies[-1].get(2) if replies else None
+        report.check(name, "pause shows the book started", TITLE[kind], shown, shown == TITLE[kind])
     elif state == "c":
         swipe_away(report, name)
         report.info(name, "after the swipe, status", decode(w.status()) if w.status() else "no reply")
@@ -252,6 +289,9 @@ def run_scenario(report, kind, state):
         return
     base_state = base.get(1)
     report.check(name, "status reply (hello, command 0)", "a status reply carrying the place", decode(base), True)
+    if base.get(2) != TITLE[kind] or base.get(9) != (KIND_EPUB if epub else KIND_AUDIO):
+        report.check(name, "the status shows the book started", TITLE[kind], f"{base.get(2)!r} kind {base.get(9)}", False)
+        return
     base_number = base.get(6)
     base_boost = base.get(20)
 
@@ -268,33 +308,39 @@ def run_scenario(report, kind, state):
         text, _ = read_back(BOOK[kind])
         report.info(name, "saved place after chapter next", text.get("progress", "no progress row yet"))
 
+    # chapter previous restarts a chapter only past its first three sentences (core readAloud.js skip: intoChapter > 3), so a
+    # read-aloud chapter needs more than 6 s (about 4 sentences at the fake speech length)
+    restart_wait = 22 if epub else 6
     if base_state == 2:
-        time.sleep(6)
+        time.sleep(restart_wait)
         prv = [a for a in w.send(CMD_CH_PREV, wait=2) if 1 in a]
         last = prv[-1] if prv else None
-        report.check(name, "chapter previous (11) 6 s into the chapter: restarts it", f"chapter {nxt[-1].get(6) if nxt else '?'} again" if not epub else "same chapter",
-                     decode(last) if last else "no reply", bool(last) and last.get(6) == (nxt[-1].get(6) if nxt else -1) and (epub or abs((last.get(4) or 0) - (90 if last.get(6) == 2 else 180)) <= 1))
+        report.check(name, f"chapter previous (11) {restart_wait} s into the chapter: restarts it", f"chapter {nxt[-1].get(6) if nxt else '?'} again" if not epub else "same chapter",
+                     decode(last) if last else "no reply", bool(last) and last.get(6) == (nxt[-1].get(6) if nxt else -1) and (last.get(10) or 0) <= 1)
     else:
         time.sleep(1)
         w.send(CMD_PLAY, wait=2)
-        time.sleep(6)
+        time.sleep(restart_wait)
         w.send(CMD_PLAY, wait=2)
         prv = [a for a in w.send(CMD_CH_PREV, wait=2) if 1 in a]
         last = prv[-1] if prv else None
-        report.check(name, "chapter previous (11) after a paused skip, 6 s into it: restarts that chapter", "same chapter",
+        report.check(name, f"chapter previous (11) after a paused skip, {restart_wait} s into it: restarts that chapter", "same chapter",
                      decode(last) if last else "no reply", bool(last) and last.get(6) == (nxt[-1].get(6) if nxt else -1))
     # previous within the first seconds of the chapter: the one before
     prv = [a for a in w.send(CMD_CH_PREV, wait=2) if 1 in a]
     last = prv[-1] if prv else None
     target = (nxt[-1].get(6) if nxt else 2) - 1
-    report.check(name, "chapter previous (11) at the start of the chapter: the one before", f"chapter {target}",
-                 decode(last) if last else "no reply", bool(last) and last.get(6) == target and (epub or (last.get(4) or 0) == 0))
+    if target < 1:
+        report.not_run(name, "chapter previous (11) at the start of the chapter: the one before", "no chapter before chapter 1")
+    else:
+      report.check(name, "chapter previous (11) at the start of the chapter: the one before", f"chapter {target}",
+                 decode(last) if last else "no reply", bool(last) and last.get(6) == target and (last.get(10) or 0) <= 1)
 
     # first chapter edge: previous does nothing
     prv = [a for a in w.send(CMD_CH_PREV, wait=2) if 1 in a]
     last = prv[-1] if prv else None
     report.check(name, "chapter previous at the first chapter (edge)", "chapter 1, start",
-                 decode(last) if last else "no reply", bool(last) and last.get(6) == 1 and (epub or (last.get(4) or 0) == 0))
+                 decode(last) if last else "no reply", bool(last) and last.get(6) == 1 and (last.get(10) or 0) <= 1)
 
     # last chapter edge: next runs to the last chapter, then stays there
     count = base.get(7) or 0
@@ -308,35 +354,44 @@ def run_scenario(report, kind, state):
     # speed (watch buttons 6 and 7): part of the watch path, checked here as well
     up = [a for a in w.send(CMD_SPEED_UP, wait=2) if 1 in a]
     down = [a for a in w.send(CMD_SPEED_DOWN, wait=2) if 1 in a]
-    report.check(name, "speed up (6) then down (7)", "speed 110 then 100",
+    # the speed is a saved setting that persists across scenarios and runs: expectations start from the speed reported now
+    fresh = w.status()
+    base_speed = (fresh or base).get(12) or 100
+    report.check(name, "speed up (6) then down (7)", f"speed {base_speed + 10} then {base_speed}",
                  f"{up[-1].get(12) if up else 'no reply'} then {down[-1].get(12) if down else 'no reply'}",
-                 bool(up) and bool(down) and up[-1].get(12) == 110 and down[-1].get(12) == 100)
+                 bool(up) and bool(down) and up[-1].get(12) == base_speed + 10 and down[-1].get(12) == base_speed)
 
     # volume boost: steps of 5 dB, 0..40
+    # The volume boost is a device setting that persists across scenarios and runs: every expectation starts from the boost
+    # the status reports now (base_boost), never from 0. The cap is 40 dB, the floor 0, steps of 5.
+    base_boost = base.get(20) or 0
     if kind == "audio" and state == "a":
-        ups = [a for a in w.send(CMD_BOOST_UP, wait=1.5) if 1 in a]
-        steps = [a.get(20) for a in ups]
-        for _ in range(8):
-            ups = [a for a in w.send(CMD_BOOST_UP, wait=1.2) if 1 in a]
-            steps += [a.get(20) for a in ups]
-        report.check(name, "boost up (12) x9 from 0: steps of 5, capped at 40", "5,10,...,40,40", ",".join(str(s) for s in steps),
-                     steps[:8] == [5, 10, 15, 20, 25, 30, 35, 40] and steps[-1] == 40)
+        ups = []
+        for _ in range(9):
+            reply = [a for a in w.send(CMD_BOOST_UP, wait=1.2) if 1 in a]
+            ups += [a.get(20) for a in reply]
+        expect_ups = [min(40, base_boost + 5 * (i + 1)) for i in range(9)]
+        report.check(name, f"boost up (12) x9 from {base_boost}: steps of 5, capped at 40", ",".join(str(s) for s in expect_ups),
+                     ",".join(str(s) for s in ups), ups == expect_ups)
         downs = []
         for _ in range(9):
             reply = [a for a in w.send(CMD_BOOST_DOWN, wait=1.2) if 1 in a]
             downs += [a.get(20) for a in reply]
-        report.check(name, "boost down (13) x9 from 40: steps of 5, floored at 0", "35,...,0,0", ",".join(str(s) for s in downs),
-                     downs[:8] == [35, 30, 25, 20, 15, 10, 5, 0] and downs[-1] == 0)
-        report.not_run(name, "boost bounds on the other scenarios", "bounds checked once (audio, a) to keep the run short")
-        boost_now = 0
+        expect_downs = [max(0, 40 - 5 * (i + 1)) for i in range(9)]
+        report.check(name, "boost down (13) x9 from 40: steps of 5, floored at 0", ",".join(str(s) for s in expect_downs),
+                     ",".join(str(s) for s in downs), downs == expect_downs)
+        boost_now = expect_downs[-1]
     else:
-        up = [a for a in w.send(CMD_BOOST_UP, wait=2) if 1 in a]
-        up2 = [a for a in w.send(CMD_BOOST_UP, wait=2) if 1 in a]
-        down = [a for a in w.send(CMD_BOOST_DOWN, wait=2) if 1 in a]
-        got = [a.get(20) for a in up + up2 + down]
-        report.check(name, "boost up, up, down (12, 12, 13)", "5, 10, 5", ",".join(str(v) for v in got),
-                     got == [5, 10, 5])
-        boost_now = 5
+        up = [a.get(20) for a in w.send(CMD_BOOST_UP, wait=2) if 1 in a]
+        up2 = [a.get(20) for a in w.send(CMD_BOOST_UP, wait=2) if 1 in a]
+        down = [a.get(20) for a in w.send(CMD_BOOST_DOWN, wait=2) if 1 in a]
+        v1 = min(40, base_boost + 5)
+        v2 = min(40, v1 + 5)
+        v3 = max(0, v2 - 5)
+        got = up + up2 + down
+        report.check(name, f"boost up, up, down (12, 12, 13) from {base_boost}", f"{v1}, {v2}, {v3}", ",".join(str(v) for v in got),
+                     got == [v1, v2, v3])
+        boost_now = v3
 
     # the boost is saved in the device settings: after the process is gone, the status shows the saved value
     sh(f"am force-stop {PKG}")
@@ -395,8 +450,133 @@ def run_swipe_rerun(report):
     report.check(name, "no 'command failed' / 'watch failed' / crash in logcat", "none", "; ".join(bad[:3]) if bad else "none", not bad)
 
 
+def pres(w, command, wait):
+    """The last status answer to one command (None when there was none)"""
+    replies = [a for a in w.send(command, wait=wait) if 1 in a]
+    return replies[-1] if replies else None
+
+
+def first_playing(w, command, wait):
+    """The first PLAYING answer to a command (the place the read-aloud starts from), else the last answer"""
+    replies = [a for a in w.send(command, wait=wait) if 1 in a]
+    playing = [a for a in replies if a.get(1) == 2]
+    return playing[0] if playing else (replies[-1] if replies else None)
+
+
+def run_paragraphs(report):
+    """Read-aloud (EPUB) paragraph and chapter checks. Watch skip ahead (2) and back (3) are the paragraph skips, chapter next (10)
+    and previous (11) the chapter skips. Paused skips move the place only; play then starts from the new place."""
+    name = "epub-paragraph"
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    sh("logcat -c")
+    w = Watch()
+    status, note = start_book(w, "epub")
+    if not status or status.get(1) != 2:
+        report.check(name, "start read-aloud", "PLAYING", note, False)
+        return
+    time.sleep(6)
+    status = to_chapter_start(w, "epub", status)
+    # chapter previous 6 s into an EPUB chapter: at that point the chapter is inside its first three sentences, so the rule goes
+    # to the chapter before (core readAloud.js skip: a restart needs more than three sentences)
+    pres(w, CMD_CH_NEXT, 2.0)
+    time.sleep(6)
+    back6 = pres(w, CMD_CH_PREV, 2.0)
+    report.check(name, "chapter previous 6 s into chapter 2 (inside its first three sentences): the chapter before", "chapter 1",
+                 decode(back6) if back6 else "no reply", bool(back6) and back6.get(6) == 1)
+    status = back6 or status
+    for _ in range(3):
+        status = pres(w, CMD_CH_NEXT, 2.5) or status
+    report.check(name, "chapter 4 at its start (playing)", "chapter 4, position 0", decode(status) if status else "no reply",
+                 bool(status) and status.get(6) == 4 and (status.get(10) or 0) <= 1)
+    time.sleep(3)
+    paused = pres(w, CMD_PLAY, 2.5)
+    report.check(name, "pause (command 1)", "PAUSED", decode(paused) if paused else "no reply", bool(paused) and paused.get(1) == 1)
+
+    # paragraph back while paused, across a chapter boundary, then play: the play starts at the new place
+    for boundary in (1, 2):
+        start_chapter = paused.get(6)
+        step = None  # the position change of one paragraph press inside the chapter
+        previous, presses, reply = paused, 0, None
+        while presses < 80:
+            presses += 1
+            reply = pres(w, CMD_SKIP_BACK, 1.5)
+            if reply is None or reply.get(6) != start_chapter:
+                break
+            if reply.get(4) is not None and previous.get(4) is not None and reply.get(1) == 1:
+                step = abs(previous.get(4) - reply.get(4)) or step
+            previous = reply
+        crossed = bool(reply) and reply.get(6) == start_chapter - 1
+        report.check(name, f"paused paragraph back, boundary {boundary}: crosses to chapter {start_chapter - 1}, stays paused",
+                     f"chapter {start_chapter - 1}, PAUSED", f"after {presses} presses: {decode(reply) if reply else 'no reply'}",
+                     crossed and reply.get(1) == 1)
+        if not crossed:
+            break
+        tolerance = (step or 0) * 2 + 2
+        playing = first_playing(w, CMD_PLAY, 1.5)
+        ok = bool(playing) and playing.get(1) == 2 and playing.get(6) == reply.get(6) and \
+            reply.get(4) - 1 <= (playing.get(4) or 0) <= reply.get(4) + tolerance
+        report.check(name, f"play after the paused back (boundary {boundary}): starts at the new place",
+                     f"PLAYING, chapter {reply.get(6)}, pos {reply.get(4)} .. +{round(tolerance)}",
+                     decode(playing) if playing else "no reply", ok)
+        paused = pres(w, CMD_PLAY, 2.0)
+        if not paused or paused.get(1) != 1:
+            report.check(name, "pause again", "PAUSED", decode(paused) if paused else "no reply", False)
+            return
+
+    # paragraph forward while paused, back to the chapter the test started from
+    target = 4
+    presses, reply = 0, paused
+    while presses < 120 and reply and reply.get(6) < target:
+        presses += 1
+        reply = pres(w, CMD_SKIP_FORWARD, 1.5)
+    report.check(name, "paused paragraph forward back to chapter 4, stays paused", "chapter 4, PAUSED",
+                 f"after {presses} presses: {decode(reply) if reply else 'no reply'}",
+                 bool(reply) and reply.get(6) == target and reply.get(1) == 1)
+    playing = first_playing(w, CMD_PLAY, 1.5)
+    report.check(name, "play after the paused forward: starts in chapter 4", "PLAYING, chapter 4",
+                 decode(playing) if playing else "no reply", bool(playing) and playing.get(1) == 2 and playing.get(6) == target)
+
+    # play right after a paused chapter skip: no wait between the two
+    paused = pres(w, CMD_PLAY, 2.5)
+    before = paused.get(6) if paused else None
+    nxt = pres(w, CMD_CH_NEXT, 1.0)
+    playing = first_playing(w, CMD_PLAY, 1.5)
+    report.check(name, "paused chapter next, then play at once: playing from the new chapter's start",
+                 f"chapter {before + 1 if before else '?'}, PLAYING, position near 0",
+                 decode(playing) if playing else "no reply",
+                 bool(playing) and before is not None and playing.get(6) == before + 1 and playing.get(1) == 2 and (playing.get(10) or 0) <= 3)
+
+    # paragraph back while PLAYING, at realistic sentence length (fake speech: 45 ms a character): repeated back, does it cross?
+    time.sleep(4)  # playing a few seconds into the chapter reached above
+    base = w.status(wait=2.0)
+    start_chapter = base.get(6) if base else None
+    crossed_at, reply, log_back = None, base, []
+    for press in range(1, 61):
+        reply = pres(w, CMD_SKIP_BACK, 2.0)
+        if reply is None:
+            break
+        log_back.append(f"{press}:ch{reply.get(6)} pos{reply.get(4)} st{reply.get(1)}")
+        if start_chapter is not None and reply.get(6) == start_chapter - 1:
+            crossed_at = press
+            break
+    report.info(name, "paragraph back while playing (fake TTS, 45 ms a character): presses", " ".join(log_back[:12]) +
+                (f" ... (cross at press {crossed_at})" if crossed_at else " ... (no crossing in 60)"))
+    report.check(name, "paragraph back while playing reaches the previous chapter within 60 presses",
+                 f"chapter {start_chapter - 1 if start_chapter else '?'}, PLAYING",
+                 f"{'crossed at press ' + str(crossed_at) if crossed_at else 'no crossing'}; last {decode(reply) if reply else 'no reply'}",
+                 crossed_at is not None)
+
+    log = adb("logcat", "-d", "-v", "epoch")
+    with open(os.path.join(report.out, f"logcat-{name}.txt"), "w") as f:
+        f.write(log)
+    bad = sorted({line.strip()[:200] for line in log.splitlines() if FAILURE_RX.search(line)})
+    report.check(name, "no 'command failed' / 'watch failed' / crash in logcat", "none", "; ".join(bad[:3]) if bad else "none", not bad)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--paragraphs", action="store_true", help="the read-aloud paragraph and chapter checks (EPUB, one run)")
     parser.add_argument("--setup", action="store_true", help="switches, imports and force-stop (needs --epub and --audio)")
     parser.add_argument("--epub", help="EPUB fixture for --setup")
     parser.add_argument("--audio", help="audio fixture (m4a, three chapters 0-90, 90-180, 180-270) for --setup")
@@ -428,6 +608,11 @@ def main():
             run_swipe_rerun(report)
         except Exception as error:
             report.check("rerun-epub-swipe", "scenario ran to the end", "no exception", repr(error)[:200], False)
+    if args.paragraphs:
+        try:
+            run_paragraphs(report)
+        except Exception as error:
+            report.check("epub-paragraph", "scenario ran to the end", "no exception", repr(error)[:200], False)
     report.save()
     print(f"report: {os.path.join(args.out, 'report.txt')}")
     return 1 if report.failed() else 0
