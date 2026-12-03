@@ -104,7 +104,7 @@
  */
 import { COLLECTIONS, localMediaProgressId } from './dbRules'
 import { writeReadingPosition, SNAPSHOT_MS, PROGRESS_MS } from './ttsProgress'
-import { importOldData, markerKey, parseOld } from './readAloudImport'
+import { importOldData, markCoreOwned, markerKey, parseOld } from './readAloudImport'
 import { HISTORY_SENTENCES } from './ttsSentences'
 
 export const SAVE_MS = SNAPSHOT_MS // the session record (ttsSession.js PERSIST_INTERVAL)
@@ -204,6 +204,7 @@ const sameBook = (r, req) => (!!req.localLibraryItemId && r.localLibraryItemId =
  */
 export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h), tts = null, emitToUi = () => {} } = {}) {
   let gate = Promise.resolve(false) // the switch, read once by start()
+  let legacyOn = false // start() read it: the device had the core on before the switch went (an upgrade, see start)
   let chapterPause = null // a chapter sleep armed while there is no session: the next session starts with it
   let queue = Promise.resolve() // every rule runs here, one after the other
   let S = null // the session: the persisted fields, plus `handle`, `stream`, `sent`, `buffer` while it runs in this core
@@ -1588,11 +1589,14 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return stateOf()
   }
 
-  /** Reads the switch (system.flags coreRead, default off) and subscribes to native's events. Call once, when the core is created */
+  /** Reads the switch (system.flags coreRead) and subscribes to native's events. Call once, when the core is created */
   function start() {
     serveUi()
     gate = bridge.call('system', 'flags', {}).then(
-      (f) => f?.coreRead === true,
+      (f) => {
+        legacyOn = f?.coreReadBefore === true
+        return f?.coreRead === true
+      },
       (e) => {
         log('readAloud: the switch could not be read, the core read-aloud stays off: ' + (e && e.message))
         return false
@@ -1608,7 +1612,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'rate', (d) => run(() => onNativeRate(d || {})).catch(() => {}))
     bridge.on('readAloud', 'word', (d) => runQuiet(() => onWord(d || {})).catch(() => {}))
     if (db.onSignOut) db.onSignOut(() => run(signOutRule).catch(() => {}))
-    return runImport(importNative)
+    // An upgrade from the switch: the core's data is the newest, so the old values are marked done without being read (markCoreOwned)
+    return runImport(() => gate.then(() => (legacyOn ? markCoreOwned({ db, now: now() }) : importNative())))
       .catch((e) => log('readAloud: import of the old data failed: ' + (e && e.message)))
       .then(() => run(restore))
       .catch((e) => log('readAloud: restore failed: ' + (e && e.message)))

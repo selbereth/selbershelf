@@ -34,6 +34,9 @@ object CoreSwitch {
    */
   const val READ_ALOUD_IN_CORE = true
 
+  /** The debug override that used to choose the read-aloud path. Read only to tell an upgrade (see [readAloudWasOn]) */
+  private const val LEGACY_READ_KEY = "coreRead"
+
   /**
    * The value of each switch when nothing was chosen. coreCast stays off: its player switch is answered asynchronously, but
    * preparePlayer (PlayerNotificationService "Cannot cast local media item") needs the switch to be done before it goes on,
@@ -96,6 +99,14 @@ object CoreSwitch {
   var coreCast = false
     private set
 
+  /**
+   * Upgrade only: the device had read-aloud on the core before the switch went (the debug override `coreRead` was on). Its core data is
+   * then the newest, so the old native and screen values are not imported (utils/core/modules/readAloud.js start). Read once, at load.
+   */
+  @Volatile
+  var readAloudWasOn = false
+    private set
+
   private var loaded = false
 
   /** Reads the switches the first time only: a later call (CoreHost.start runs often) does not change them mid-process. */
@@ -120,6 +131,7 @@ object CoreSwitch {
     corePlayer = v.getValue(PLAYER_KEY)
     coreTts = v.getValue(TTS_KEY)
     coreCast = v.getValue(CAST_KEY)
+    readAloudWasOn = prefs.getBoolean(LEGACY_READ_KEY, false)
     android.util.Log.i("CoreSwitch", "switches (defaults v$DEFAULTS_VERSION, dropped ${stale.sorted()}): $v")
   }
 

@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert'
 import { readAloudModule, KEY, RATE_KEY, HISTORY_MAX as CORE_HISTORY_MAX } from './modules/readAloud'
-import { planSession, planRate, mergeHistory, planAccount, importOldData, markerKey, HISTORY_MAX, SESSION_KEY, RATE_KEY as IMPORT_RATE_KEY } from './modules/readAloudImport'
+import { planSession, planRate, mergeHistory, planAccount, importOldData, markCoreOwned, markerKey, HISTORY_MAX, SESSION_KEY, RATE_KEY as IMPORT_RATE_KEY } from './modules/readAloudImport'
 
 let passed = 0
 const test = async (name, fn) => {
@@ -223,14 +223,14 @@ await test('an import of a session of another account writes no session but stil
 // ---- the core module: the native part at start (watch, no screen) and the command for the screen ------------------------
 
 /** A readAloud module with a fake bridge: the flags, the `tts` connector (native snapshot and speed) and the served commands */
-async function harness({ coreRead = false, seed = {}, native = {} } = {}) {
+async function harness({ coreRead = false, coreReadBefore = false, seed = {}, native = {} } = {}) {
   const dbx = fakeDb({ rows: seed })
   const handlers = new Map()
   const calls = []
   const bridge = {
     call: async (connector, method, args = {}) => {
       calls.push(connector + '.' + method)
-      if (connector === 'system' && method === 'flags') return { coreRead }
+      if (connector === 'system' && method === 'flags') return { coreRead, coreReadBefore }
       if (connector === 'tts' && method === 'getSnapshot') {
         if (native.failSnapshot) throw new Error('no connector: tts')
         return { session: native.session === undefined ? null : native.session }
@@ -307,6 +307,26 @@ await test('the screen command: readAloud.importDone answers the marker, readAlo
   const again = await t.handlers.get('core/readAloud.importOld')(payload)
   assert.strictEqual(again.done, true, 'the second call does nothing')
   assert.strictEqual((await t.handlers.get('core/readAloud.importDone')({ source: 'web' })).done, true)
+})
+
+await test('an upgrade from the switch (the core owned read-aloud before): the old native values are not read, both sources are marked done, nothing is written', async () => {
+  const session = JSON.stringify(oldSession({ savedAt: 1_700_000_100_000 }))
+  const t = await harness({ coreRead: true, coreReadBefore: true, native: { session, rate: 1.25 } })
+  assert.strictEqual(t.dbx.data.has(R + '/' + SESSION_KEY), false, 'an old session does not come back over what the core dropped')
+  assert.strictEqual(t.dbx.data.has(R + '/' + IMPORT_RATE_KEY), false)
+  assert.ok(!t.calls.includes('tts.getSnapshot') && !t.calls.includes('tts.getRate'), 'the native values are not read')
+  assert.strictEqual(t.dbx.data.get(R + '/' + markerKey('native')).session, 'core-owned')
+  assert.strictEqual(t.dbx.data.get(R + '/' + markerKey('web')).done, true, 'the screen import is done too: the screen does not send its values')
+  assert.strictEqual((await t.handlers.get('core/readAloud.importDone')({ source: 'web' })).done, true)
+})
+
+await test('markCoreOwned keeps a source that was already imported and writes nothing else', async () => {
+  const s = fakeDb({ rows: {} })
+  await markCoreOwned({ db: s.db, now: NOW })
+  assert.strictEqual(s.data.get(R + '/' + markerKey('native')).done, true)
+  assert.strictEqual(s.data.get(R + '/' + markerKey('web')).done, true)
+  assert.strictEqual(s.data.has(R + '/' + SESSION_KEY), false)
+  assert.strictEqual(s.data.has(R + '/' + IMPORT_RATE_KEY), false)
 })
 
 await test('the constants used by the import are the ones the read-aloud module stores under', () => {

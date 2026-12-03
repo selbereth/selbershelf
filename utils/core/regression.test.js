@@ -40,11 +40,12 @@ console.log('ok    Android defaults (CoreSwitch.kt): ' + JSON.stringify(androidD
 const flagsLine = read('SystemConnector.kt').split('\n').find((l) => l.includes('"flags" ->'))
 assert.ok(flagsLine, 'SystemConnector.kt answers system.flags')
 const answered = [...flagsLine.matchAll(/\.put\("(\w+)", CoreSwitch\.(\w+)\)/g)].map((m) => {
-  if (m[2] === 'READ_ALOUD_IN_CORE') return m[1]
+  if (m[2] === 'READ_ALOUD_IN_CORE' || m[2] === 'readAloudWasOn') return m[1]
   assert.strictEqual(m[1], m[2], 'flag ' + m[1] + ' answers CoreSwitch.' + m[1])
   return m[1]
 })
-assert.deepStrictEqual(answered.filter((k) => k !== 'coreRead').sort(), Object.keys(androidDefaults).sort(), 'system.flags answers every switch with a default')
+assert.deepStrictEqual(answered.filter((k) => k !== 'coreRead' && k !== 'coreReadBefore').sort(), Object.keys(androidDefaults).sort(), 'system.flags answers every switch with a default')
+assert.ok(answered.includes('coreReadBefore'), 'system.flags answers coreReadBefore (the upgrade marker of the read-aloud import)')
 assert.ok(answered.includes('coreRead'), 'system.flags answers coreRead (read-aloud is the core\'s on Android)')
 console.log('ok    system.flags (SystemConnector.kt) answers every switch')
 

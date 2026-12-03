@@ -23,6 +23,21 @@ export const HISTORY_MAX = 100 // readAloud.js HISTORY_MAX (ebookHistory.js MAX_
 export const SOURCES = ['web', 'native']
 export const markerKey = (source) => 'import.' + source
 
+/**
+ * An upgrade from the switch: the device had read-aloud on the core already, so its core data is the newest. Both sources are marked done
+ * without being read, so an old native snapshot cannot bring back a session the core has dropped since. Nothing is written but the markers.
+ */
+export async function markCoreOwned({ db, now = 0 }) {
+  for (const source of SOURCES) {
+    await db.serial(async () => {
+      const before = await db.store.get(COLLECTIONS.readAloud, markerKey(source))
+      if (before && before.done === true) return
+      await db.store.put(COLLECTIONS.readAloud, markerKey(source), { done: true, at: now, session: 'core-owned', rate: false, history: 0 })
+    })
+  }
+  return { done: true }
+}
+
 /** An old value as the store or the native side gives it: an object, a JSON string, or null when it cannot be used */
 export function parseOld(value) {
   if (value && typeof value === 'object') return value
