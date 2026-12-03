@@ -4,7 +4,7 @@
  * progress module, fake clock and fake timers. Run: npm run test:core
  */
 import assert from 'node:assert'
-import { readAloudModule, wordSpan, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY } from './modules/readAloud'
+import { readAloudModule, wordSpan, WORDS_LEASE_MS, LOW_WATER, HIGH_WATER, CHUNK, FIRST_AFTER, SAVE_MS, POSITION_MS, QUIET_MS, KEY } from './modules/readAloud'
 import { HISTORY_SENTENCES } from './modules/ttsSentences'
 
 let passed = 0
@@ -1296,4 +1296,41 @@ await test('turning words on while a session plays tells native (readAloud.words
   assert.strictEqual(t.native.callsOf('words').length, 0)
   await t.mod.wantWords(true)
   assert.deepStrictEqual(t.native.callsOf('words').map((c) => c.args), [{ on: true }])
+})
+
+await test('words go off in the core when the screen stops asking (its view is gone), and on again when it asks', async () => {
+  const t = await setup({ known: true })
+  await t.mod.wantWords(true)
+  await t.mod.begin({ ...LOCAL })
+  t.native.emit('word', { id: 0, start: 9, end: 11 }, 0)
+  await settle()
+  const leases = () => t.timers.list.filter((x) => x.ms === WORDS_LEASE_MS && !x.cleared)
+  assert.strictEqual(leases().length, 1, 'a lease is armed while words are wanted')
+  // The screen renews: the lease is replaced, not stacked
+  await t.mod.wantWords(true)
+  assert.strictEqual(leases().length, 1, 'a renewal replaces the lease')
+  // The view is gone (WebView, swipe, UI disconnect): nothing renews, the lease runs out
+  const lease = leases()[0]
+  lease.cleared = true
+  await lease.fn()
+  await settle()
+  assert.deepStrictEqual(t.native.callsOf('words').at(-1).args, { on: false }, 'native is told to stop the words')
+  assert.deepStrictEqual(wordEmits(t).at(-1), { id: null }, 'the word is cleared')
+  const shown = wordEmits(t).length
+  t.native.emit('word', { id: 0, start: 0, end: 8 }, 0)
+  await settle()
+  assert.strictEqual(wordEmits(t).length, shown, 'no word once the lease ran out')
+  // The screen returns and asks again: words are on again
+  await t.mod.wantWords(true)
+  assert.deepStrictEqual(t.native.callsOf('words').at(-1).args, { on: true })
+  t.native.emit('word', { id: 0, start: 0, end: 8 }, 0)
+  await settle()
+  assert.deepStrictEqual(wordEmits(t).at(-1), { id: 0, start: 0, end: 8 })
+})
+
+await test('turning words off by the screen drops its lease', async () => {
+  const t = await setup({ known: true })
+  await t.mod.wantWords(true)
+  await t.mod.wantWords(false)
+  assert.strictEqual(t.timers.list.filter((x) => x.ms === WORDS_LEASE_MS && !x.cleared).length, 0)
 })

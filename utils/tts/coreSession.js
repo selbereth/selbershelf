@@ -20,6 +20,7 @@
  */
 export const QUIET_MS = 700 // a burst of sentence events is shown once it has been quiet this long (ttsSession.js RESUME_BURST_QUIET_MS)
 export const SLEEP_TICK_MS = 1000
+export const WORDS_RENEW_MS = 2000 // while the text view is mounted, the screen asks for the words this often (the core's lease is 4 s)
 
 /** The browser's timers and the page's visibility (the Node tests pass their own) */
 export const browserTimers = {
@@ -53,6 +54,7 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
   let quietTimer = null
   let sleepInterval = null
   let sleepEndsAt = 0
+  let wordsRenew = null // the interval that renews the screen's ask for words (null: the view is not mounted)
 
   const str = (key) => strings[key] || key
 
@@ -374,9 +376,19 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
       return ask('window', args)
     },
 
-    /** The text view asks for the words of the sentence being read (true) or no longer shows them (false) */
+    /**
+     * The text view asks for the words of the sentence being read (true) or no longer shows them (false). While it is mounted the ask
+     * is renewed: when the view is gone without a destroy (WebView, swipe), nothing renews it and the core turns the words off.
+     */
     wantWords(on) {
-      return ask('wantWords', { on: !!on }).catch((e) => log('readAloud (screen): words failed: ' + (e && e.message)))
+      const send = (value) => ask('wantWords', { on: value }).catch((e) => log('readAloud (screen): words failed: ' + (e && e.message)))
+      if (!on) {
+        if (wordsRenew !== null) timers.stopEvery(wordsRenew)
+        wordsRenew = null
+        return send(false)
+      }
+      if (wordsRenew === null) wordsRenew = timers.every(() => send(true), WORDS_RENEW_MS)
+      return send(true)
     },
 
     /** The reading history of a book from the core store, oldest first */

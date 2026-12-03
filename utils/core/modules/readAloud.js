@@ -120,6 +120,7 @@ export const PREVIEW_AFTER = 14 // ... and after it (PREVIEW_AFTER)
 export const PREVIEW_TIMEOUT_MS = 15000 // a book that has not opened by then is not waited for (ttsSession.js PREVIEW_TIMEOUT_MS)
 export const KEY = 'session'
 export const RATE_KEY = 'rate' // the speed, in the collection readAloud
+export const WORDS_LEASE_MS = 4000 // the words stay on only while the screen asks again within this (the screen asks every WORDS_RENEW_MS, coreSession.js)
 export const HISTORY_MAX = 100 // events kept per book (ebookHistory.js MAX_EVENTS)
 export const EVENT = { START: 'Start', STOP: 'Stop', JUMP: 'Jump' } // ebookHistory.js EVENT
 const OFF = Object.freeze({ off: true })
@@ -213,6 +214,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   let recovering = false // a restart at the saved place after native lost its session is under way (one try, no loop)
   let wordsWanted = false // a screen asked for the words of the sentence being read (readAloud.wantWords); off with no screen
   let wordShown = null // the sentence whose word the screen was last sent (null: none; a clear is sent only when it is not null)
+  let wordsLease = null // the timer that turns the words off when the screen stops asking (its view is gone without a destroy)
 
   const run = (fn) => {
     const p = queue.then(() => gate).then(async (on) => {
@@ -1388,10 +1390,27 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (span) showWord(d.id, span.start, span.end)
   }
 
+  /** Every ask of the screen renews the lease: a view that is gone stops asking, and the words go off when the lease runs out */
+  function armWordsLease() {
+    if (wordsLease !== null) clearTimer(wordsLease)
+    wordsLease = setTimer(() => {
+      wordsLease = null
+      run(() => setWords(false)).catch(() => {})
+    }, WORDS_LEASE_MS)
+  }
+  function disarmWordsLease() {
+    if (wordsLease !== null) clearTimer(wordsLease)
+    wordsLease = null
+  }
+
   /** A screen asks for (or stops asking for) the words. Native is told while a session runs; a restart carries the flag */
   async function setWords(on) {
     wordsWanted = !!on
-    if (!wordsWanted) clearWord()
+    if (wordsWanted) armWordsLease()
+    else {
+      disarmWordsLease()
+      clearWord()
+    }
     if (S && S.started) {
       try {
         await native('words', { on: wordsWanted })
