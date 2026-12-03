@@ -19,7 +19,7 @@ import ePub from 'epubjs'
 import { bookModule } from './book'
 import { sentenceStream, earlierSections } from './ttsSentences'
 
-const compareCfi = (a, b) => new ePub.CFI().compare(a, b)
+const defaultCompareCfi = (a, b) => new ePub.CFI().compare(a, b)
 
 /** Table of contents entries that point into the spine, in reading order (ttsSession.js buildChapters) */
 function chaptersOf(book) {
@@ -107,6 +107,11 @@ export function ebookSentencesModule(bridge, { api }) {
       book.destroy?.()
       throw error
     }
+    return handleOf(book, { savedLocations })
+  }
+
+  /** The handle over an opened epub.js book (the same object open() returns; tests build it over a fake book) */
+  function handleOf(book, { savedLocations = null, compareCfi = defaultCompareCfi } = {}) {
     const locations = locationsOf(book, savedLocations)
     return {
       ready: locations.ready,
@@ -140,5 +145,5 @@ export function ebookSentencesModule(bridge, { api }) {
     }
   }
 
-  return { sentences, open }
+  return { sentences, open, handleOf }
 }

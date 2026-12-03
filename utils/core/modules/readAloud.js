@@ -118,6 +118,7 @@ export const BUFFER_MAX = 2000 // sentences kept in memory for seeks; the oldest
 export const MAX_SLICE = 300 // a seek inside the buffer re-sends at most this many sentences after its target (else the book is read again)
 export const PREVIEW_BEFORE = 6 // sentences shown before the cursor of a restored session (ttsSession.js PREVIEW_BEFORE)
 export const PREVIEW_AFTER = 14 // ... and after it (PREVIEW_AFTER)
+export const STREAM_STALL_MS = 30000 // the next sentence has not come by then (a section that never loads): the read fails instead of waiting forever
 export const PREVIEW_TIMEOUT_MS = 15000 // a book that has not opened by then is not waited for (ttsSession.js PREVIEW_TIMEOUT_MS)
 export const KEY = 'session'
 export const RATE_KEY = 'rate' // the speed, in the collection readAloud
@@ -386,11 +387,27 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   // ---- sending ----
   const strip = (x) => ({ id: x.id, text: x.text })
 
+  /**
+   * The next sentence of the stream. A section that never loads would hold the read forever, so after STREAM_STALL_MS the text is
+   * treated as failed (it rejects, and the caller's error path takes it as it takes any failure of the text).
+   */
+  async function nextSentence() {
+    let timer = null
+    const stalled = new Promise((_, reject) => {
+      timer = setTimer(() => reject(new Error('the text did not arrive in time')), STREAM_STALL_MS)
+    })
+    try {
+      return await Promise.race([S.stream.next(), stalled])
+    } finally {
+      clearTimer(timer)
+    }
+  }
+
   /** Takes up to `max` sentences from the stream. Sets `exhausted` when the book has no more. */
   async function take(max) {
     const out = []
     while (out.length < max) {
-      const r = await S.stream.next()
+      const r = await nextSentence()
       if (r.done) {
         S.exhausted = true
         break
@@ -409,7 +426,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const out = []
     let after = -1 // sentences since the start sentence; -1 = not seen yet
     for (;;) {
-      const r = await S.stream.next()
+      const r = await nextSentence()
       if (r.done) {
         S.exhausted = true
         break
@@ -925,7 +942,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       }
     }
     async function* before() {
-      for await (const block of S.handle.earlier({ spine: first.spine, cfi: first.cfi })) {
+      for await (const block of S.handle.earlier({ startSpine: first.spine, startCfi: first.cfi })) {
         for (let i = block.sentences.length - 1; i >= 0; i--) yield block.sentences[i]
       }
     }
