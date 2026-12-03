@@ -578,9 +578,10 @@ class TtsService : Service() {
   }
 
   override fun onDestroy() {
-    // requestStop() already told the JS side. Only the system killing the service gets here with instance still set
+    // requestStop() already told the JS side. Only the system destroying the service gets here with instance still set. With coreRead
+    // the session is kept by the core ("destroyed", like the swipe): "stopped" means another player took over and forgets it
     if (instance === this) {
-      if (CoreSwitch.coreRead) ReadAloudEvents.state(false, "stopped") else eventListener?.onState(false, "stopped")
+      if (CoreSwitch.coreRead) ReadAloudEvents.state(false, "destroyed") else eventListener?.onState(false, "stopped")
     }
     sleepHandler.removeCallbacks(sleepRunnable)
     scope.cancel()

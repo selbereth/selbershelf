@@ -54,7 +54,9 @@ function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false
           return (async function* () {
             for (let i = first; i < N; i++) {
               if (failAt !== null && i === failAt) throw new Error('the text failed')
-              yield { id: i, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: SENTENCES[i].spine, paragraph: Math.floor(i / 5) + 1, ...(i === (k < 0 ? from : k) ? { atStart: true } : {}) }
+              // A cfi that is not in the book has no start sentence (the place cannot be found)
+              const notFound = !!o.startCfi && k < 0
+              yield { id: i, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: SENTENCES[i].spine, paragraph: Math.floor(i / 5) + 1, ...(i === (k < 0 ? from : k) && !notFound ? { atStart: true } : {}) }
             }
           })()
         }
@@ -85,13 +87,20 @@ async function* earlierBlocks({ spine, cfi }) {
 function fakeNative({ coreRead = true, failCalls = [] } = {}) {
   const calls = []
   const handlers = new Map()
-  const native = { calls, queue: [] }
+  const native = { calls, queue: [], alive: true }
+  /** The native service is gone (swiped away, destroyed): as ReadAloudConnector.kt answers, play, speak and a pause before a sentence fail */
+  native.lose = () => {
+    native.alive = false
+  }
   native.bridge = {
     call: async (connector, method, args = {}) => {
       if (connector === 'system' && method === 'flags') return { coreRead }
       if (connector !== 'readAloud') throw new Error('unexpected ' + connector + '.' + method)
       calls.push({ method, args: JSON.parse(JSON.stringify(args)) })
       if (failCalls.includes(method)) throw new Error('native refused ' + method)
+      if (method === 'restart') native.alive = true
+      const gone = !native.alive && (method === 'play' || method === 'speak' || (method === 'pauseBefore' && args.id !== null))
+      if (gone) throw new Error('no read-aloud session')
       if (method === 'restart') native.queue = args.sentences.map((s) => s.id).filter((id) => args.startId === undefined || id >= args.startId)
       if (method === 'speak') native.queue.push(...args.sentences.map((s) => s.id))
       if (method === 'stop') native.queue = []
@@ -514,7 +523,7 @@ await test('the native error keeps the session and pauses it; the state event th
   assert.strictEqual(t.dbx.data.has('readAloud/' + KEY), false)
 })
 
-await test('the app swiped away (state removed) keeps the session paused at its last sentence', async () => {
+await test('the app swiped away (state removed) releases the native session: not running, kept paused at its last sentence', async () => {
   const t = await setup({ known: true })
   await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
   await t.native.step(3, t.clock.t)
@@ -522,8 +531,111 @@ await test('the app swiped away (state removed) keeps the session paused at its 
   await settle()
   const st = t.mod.state()
   assert.strictEqual(st.active, true)
+  assert.strictEqual(st.restored, true, 'not running any more: restored, as after a core restart')
   assert.strictEqual(st.playing, false)
+  assert.strictEqual(st.cfi, 'c2')
+  assert.strictEqual(t.mod.active(), false)
+  assert.strictEqual(t.ebook.handles[0].closed, true, 'the book is closed until it is needed again')
+  const rec = t.dbx.data.get('readAloud/' + KEY)
+  assert.ok(rec, 'the session is kept')
+  assert.strictEqual(rec.cfi, 'c2')
+  assert.strictEqual(rec.playing, false)
+})
+
+const SWIPE_CASES = [
+  ['play', (t) => t.mod.play()],
+  ['playPause', (t) => t.mod.playPause()],
+  ['a media key PLAY', (t) => t.native.emit('mediaKey', { keyCode: 126 }, t.clock.t)]
+]
+for (const [name, again] of SWIPE_CASES) {
+  await test('after the swipe, ' + name + ' speaks again from the saved sentence (native is restarted, play is never sent)', async () => {
+    const t = await setup({ known: true })
+    await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+    await t.native.step(3, t.clock.t)
+    t.native.emit('state', { playing: false, reason: 'removed' }, t.clock.t)
+    await settle()
+    await again(t)
+    await settle()
+    assert.strictEqual(t.mod.state().playing, true)
+    assert.strictEqual(t.mod.state().restored, false)
+    assert.strictEqual(t.native.callsOf('play').length, 0, 'no play is sent to the gone session')
+    const restarts = t.native.callsOf('restart')
+    assert.strictEqual(restarts.length, 2)
+    assert.strictEqual(restarts[1].args.startId, 2)
+    assert.strictEqual(t.native.queue[0], 2)
+    assert.strictEqual(t.ebook.opens.length, 2, 'the book is opened again')
+  })
+}
+
+await test('a system destroy of the service (state destroyed) keeps the session like the swipe; only stopped forgets it', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.native.step(2, t.clock.t)
+  t.native.emit('state', { playing: false, reason: 'destroyed' }, t.clock.t)
+  await settle()
+  assert.strictEqual(t.mod.state().active, true)
+  assert.strictEqual(t.mod.state().restored, true)
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c1')
+  await t.mod.play()
+  assert.strictEqual(t.mod.state().playing, true)
+})
+
+await test('a lost native session on play restarts at the saved sentence once: no error, no loop, the saved place stays', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.native.step(3, t.clock.t)
+  await t.mod.pause()
+  t.native.lose()
+  const st = await t.mod.play()
+  assert.strictEqual(st.playing, true)
+  assert.strictEqual(t.native.callsOf('play').length, 1, 'the one play that found no session')
+  const restarts = t.native.callsOf('restart')
+  assert.strictEqual(restarts.length, 2, 'one restart at the saved place, no more')
+  assert.strictEqual(restarts[1].args.startId, 2)
+  await t.timers.fire()
   assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c2')
+})
+
+await test('a lost native session while speech goes on (speak refused): restarts once at the saved sentence, never earlier', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.native.step(5, t.clock.t)
+  t.native.alive = false
+  await t.native.step(45, t.clock.t)
+  await t.timers.fire()
+  const restarts = t.native.callsOf('restart')
+  assert.strictEqual(restarts.length, 2, 'one restart after the refused speak, no loop')
+  const at = restarts[1].args.startId
+  assert.ok(at >= 4 && at <= 45, 'the restart is at a sentence already read, not from the top: ' + at)
+  assert.ok(Number(t.dbx.data.get('readAloud/' + KEY).cfi.slice(1)) >= at, 'the saved place is not moved back')
+  assert.strictEqual(t.mod.state().playing, true)
+})
+
+await test('a saved place that cannot be found: play fails, nothing is sent and the saved record is not written', async () => {
+  const t = await setup({ known: true, saved: savedRecord({ cfi: 'nowhere', sentenceId: null, playing: false }) })
+  const before = JSON.stringify(t.dbx.data.get('readAloud/' + KEY))
+  await assert.rejects(t.mod.play(), /could not be found/)
+  assert.strictEqual(t.native.calls.length, 0)
+  assert.strictEqual(JSON.stringify(t.dbx.data.get('readAloud/' + KEY)), before)
+  assert.strictEqual(t.mod.state().restored, true)
+})
+
+await test('a chapter jump on a restored session restarts native at the chapter start', async () => {
+  const t = await setup({ known: true, saved: savedRecord() })
+  await t.mod.jumpToChapter(1)
+  let st = t.mod.state()
+  assert.strictEqual(st.playing, true)
+  assert.strictEqual(st.restored, false)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 150, 'the first sentence of chapter 2')
+})
+
+await test('a skip on a restored session restarts native at the saved sentence, then moves one sentence on', async () => {
+  const t = await setup({ known: true, saved: savedRecord() })
+  await t.mod.skip('sentence', 1)
+  const st = t.mod.state()
+  assert.strictEqual(st.playing, true)
+  assert.strictEqual(st.restored, false)
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 41, 'the sentence after the saved one')
 })
 
 await test('the last send says done, and only then can native report the end of the book', async () => {
