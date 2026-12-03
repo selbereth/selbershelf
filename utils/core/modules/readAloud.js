@@ -330,8 +330,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return out
   }
 
-  /** The first send: the start sentence and FIRST_AFTER sentences after it (4 sentences when there is no start) */
-  async function firstBatch() {
+  /**
+   * The first send: the start sentence and FIRST_AFTER sentences after it (4 sentences when there is no start). With a place asked for,
+   * the stream yields the history before it first (unflagged, ttsSentences.js), so the send waits for the start: stopping at four
+   * sentences before it left native with no startId, and native spoke the history from its first sentence.
+   */
+  async function firstBatch(wantStart) {
     const out = []
     let after = -1 // sentences since the start sentence; -1 = not seen yet
     for (;;) {
@@ -345,7 +349,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
         S.startId = r.value.id
         after = 0
       } else if (after >= 0) after++
-      if (after >= FIRST_AFTER || (after < 0 && out.length >= FIRST_AFTER)) break
+      if (after >= FIRST_AFTER || (!wantStart && after < 0 && out.length >= FIRST_AFTER)) break
     }
     return out
   }
@@ -425,7 +429,18 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.speakingDone = false
     S.pauseChosen = null
     S.focusPaused = false
-    const first = await firstBatch()
+    // A place asked for has to be found. When it cannot be, nothing is sent: native would speak the book from its top, and the
+    // saved place would move back to it as the speech passes
+    const wantStart = !!cfi || atSpine
+    if (cfi && !atSpine) {
+      try {
+        S.handle.compare(cfi, cfi)
+      } catch (e) {
+        throw new Error('the saved place cannot be read: ' + cfi)
+      }
+    }
+    const first = await firstBatch(wantStart)
+    if (wantStart && S.startId === null) throw new Error('the saved place could not be found in the book')
     noteSent(first)
     S.speakingId = S.startId // the sentence the stream starts on is the one being read until native says otherwise
     const args = { ...metaOf(S), streamId: S.streamId, rate: S.rate, sentences: first.map(strip), done: S.exhausted }
