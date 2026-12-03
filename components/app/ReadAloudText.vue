@@ -10,7 +10,7 @@
     </div>
     <div ref="list" class="absolute left-0 top-0 w-full px-4" style="will-change: transform">
       <p v-for="paragraph in paragraphs" :key="paragraph.key" class="paragraph">
-        <template v-for="sentence in paragraph.sentences"><span :key="sentence.id" :data-id="sentence.id" class="sentence" :class="classFor(sentence.id)">{{ sentence.text }}</span>{{ ' ' }}</template>
+        <template v-for="sentence in paragraph.sentences"><span :key="sentence.id" :data-id="sentence.id" class="sentence" :class="classFor(sentence.id)"><span v-for="(part, k) in partsOf(sentence)" :key="k" :class="part.word ? 'word' : ''">{{ part.text }}</span></span>{{ ' ' }}</template>
       </p>
     </div>
   </div>
@@ -131,6 +131,23 @@ export default {
       if (ahead < REFILL_WHEN_AHEAD) return this.load()
       this.$nextTick(() => this.measure())
     },
+    /**
+     * The sentence split around the word being spoken (the core's readAloudWord range, in the store), for the word highlight. The
+     * core owns the range; this only cuts the text where it says. Old path (not usesCore): the sentence is one part, as before.
+     */
+    partsOf(sentence) {
+      const whole = [{ text: sentence.text, word: false }]
+      const { wordStart, wordEnd } = this.tts
+      if (!usesCore() || sentence.id !== this.currentId || !(wordEnd > wordStart)) return whole
+      const a = Math.min(wordStart, sentence.text.length)
+      const b = Math.min(wordEnd, sentence.text.length)
+      if (!(b > a)) return whole
+      return [
+        { text: sentence.text.slice(0, a), word: false },
+        { text: sentence.text.slice(a, b), word: true },
+        { text: sentence.text.slice(b), word: false }
+      ].filter((part) => part.text.length > 0)
+    },
     /** The voice reached a word: it is at the start of it. Learn how fast it is speaking from the time between words. */
     onWord() {
       const { wordStart, wordAt } = this.tts
@@ -208,6 +225,8 @@ export default {
   mounted() {
     this.load()
     this.updateKeepAwake()
+    // The words of the sentence being read are sent by the core only while this view is on screen (see coreSession.js wantWords)
+    readAloudSession.wantWords(true)
     this.raf = requestAnimationFrame(this.frame)
     window.addEventListener('resize', this.onResize)
     // The window's resize comes before the player has resized the card: this follows the card itself
@@ -217,6 +236,7 @@ export default {
     }
   },
   beforeDestroy() {
+    readAloudSession.wantWords(false)
     if (this.resizeObserver) this.resizeObserver.disconnect()
     cancelAnimationFrame(this.raf)
     // Leaving the scrolling reader: the page view, if open, keeps its own
@@ -254,5 +274,12 @@ export default {
   padding: 1px 0;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+/* The word the voice is on now: the core sends its range (see partsOf) */
+.read-aloud-text .sentence .word {
+  background-color: rgba(250, 204, 21, 0.55);
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 </style>

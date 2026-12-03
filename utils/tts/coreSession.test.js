@@ -26,6 +26,7 @@ const makeStore = () => {
 const makeTimers = () => {
   let seq = 0
   const pending = new Map()
+  const intervals = new Map()
   return {
     set: (fn) => {
       const id = ++seq
@@ -33,8 +34,15 @@ const makeTimers = () => {
       return id
     },
     clear: (id) => pending.delete(id),
-    every: () => 0,
-    stopEvery: () => {},
+    every: (fn) => {
+      const id = ++seq
+      intervals.set(id, fn)
+      return id
+    },
+    stopEvery: (id) => intervals.delete(id),
+    /** Runs every interval once (the renewals of the screen's words) */
+    runEvery: () => [...intervals.values()].forEach((f) => f()),
+    intervalCount: () => intervals.size,
     /** Runs every timer waiting (the quiet timer of a burst) */
     runAll: () => {
       const fns = [...pending.values()]
@@ -290,6 +298,43 @@ await test('a core that does not answer the switch keeps the screen', async () =
     throw new Error('no core')
   }
   assert.strictEqual(await chooseReadAloud({ callCore: dead, onCore: async () => () => {}, timeoutMs: 1000 }), false)
+})
+
+await test('a word of the sentence being read reaches the store; a clear (id null) clears it; a word of another sentence is dropped', async () => {
+  const t = setup()
+  await t.session.restore()
+  t.core.emit('readAloudSentence', { id: 4, cfi: 'epubcfi(/6/8)', spine: 1 })
+  t.core.emit('readAloudWord', { id: 4, start: 9, end: 11 })
+  assert.strictEqual(t.store.state.tts.wordStart, 9)
+  assert.strictEqual(t.store.state.tts.wordEnd, 11)
+  t.core.emit('readAloudWord', { id: 3, start: 0, end: 5 })
+  assert.strictEqual(t.store.state.tts.wordStart, 9, 'another sentence does not move the word')
+  t.core.emit('readAloudWord', { id: null })
+  assert.strictEqual(t.store.state.tts.wordStart, 0)
+  assert.strictEqual(t.store.state.tts.wordEnd, 0)
+})
+
+await test('the screen asks the core for words with readAloud.wantWords, and only while it wants them', async () => {
+  const t = setup()
+  await t.session.restore()
+  await t.session.wantWords(true)
+  await t.session.wantWords(false)
+  const calls = t.core.calls.filter((c) => c.method === 'readAloud.wantWords')
+  assert.deepStrictEqual(calls.map((c) => c.args), [{ on: true }, { on: false }])
+})
+
+await test('the screen renews its ask for words while its view is mounted, and stops renewing when it leaves', async () => {
+  const t = setup()
+  await t.session.restore()
+  await t.session.wantWords(true)
+  t.timers.runEvery()
+  t.timers.runEvery()
+  const asks = t.core.calls.filter((c) => c.method === 'readAloud.wantWords' && c.args.on === true).length
+  assert.strictEqual(asks, 3, 'asked at once, and on each renewal')
+  await t.session.wantWords(false)
+  assert.strictEqual(t.timers.intervalCount(), 0, 'no renewal once the view has left')
+  t.timers.runEvery()
+  assert.strictEqual(t.core.calls.filter((c) => c.method === 'readAloud.wantWords' && c.args.on === true).length, 3)
 })
 
 console.log(`coreSession: ${passed} ok`)

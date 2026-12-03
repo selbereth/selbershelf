@@ -220,6 +220,7 @@ class TtsService : Service() {
   private val readAloudForwarder = object : ReadAloudQueue.Listener {
     override fun onSentenceStart(id: Int, queued: Int) = ReadAloudEvents.sentenceStart(id, queued)
     override fun onSentenceDone(id: Int, queued: Int) = ReadAloudEvents.sentenceDone(id, queued)
+    override fun onWord(id: Int, start: Int, end: Int) = ReadAloudEvents.word(id, start, end)
     override fun onState(playing: Boolean, reason: String?) {
       mainHandler.post {
         // A transient focus loss keeps the request, so AUDIOFOCUS_GAIN still arrives (see focusListener)
@@ -328,7 +329,7 @@ class TtsService : Service() {
   // --- coreRead: the calls of the readAloud connector (ReadAloudConnector.kt) ---
 
   /** The core said restart: drops what the queue had, speaks from the sentence and plays (with audio focus) */
-  fun readAloudRestart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean) {
+  fun readAloudRestart(rate: Float, voiceId: String?, lang: String?, sentences: List<ReadAloudSentence>, startId: Int?, done: Boolean, words: Boolean) {
     val queue = readAloud ?: return
     readAloudPausedByFocus = false
     if (!requestFocus()) {
@@ -336,7 +337,12 @@ class TtsService : Service() {
       queue.pause(null)
       return
     }
-    queue.restart(rate, voiceId, lang, sentences, startId, done)
+    queue.restart(rate, voiceId, lang, sentences, startId, done, words)
+  }
+
+  /** The core asked for (or stopped) the word events (readAloud.words); the queue reports the engine's ranges only while they are wanted */
+  fun readAloudWords(on: Boolean) {
+    readAloud?.setWords(on)
   }
 
   fun readAloudSpeak(sentences: List<ReadAloudSentence>, done: Boolean) {

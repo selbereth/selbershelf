@@ -12,13 +12,15 @@
  *  - the core's history (readAloud.history, readAloud.historyMark) replaces the screen's localStorage copy.
  *
  * The owner check of a restored session is the core's (readAloud.js restore and sign-out), so checkRestoredOwner is a no-op here.
- * Not ported here: the word highlight (native sends no word events to the core).
+ * The word highlight: the reader's text view asks for the words (wantWords) while it is on screen; the core sends readAloudWord
+ * {id, start, end} for the word being spoken, or {id: null} to clear it. The screen only puts it in the store (tts.setWord).
  *
  *   createCoreSession({ callCore, onCore, log, timers, visibility })
  *     callCore(method, args): plugins/capacitor/AbsCore.js; onCore(handler): handler(event, data)
  */
 export const QUIET_MS = 700 // a burst of sentence events is shown once it has been quiet this long (ttsSession.js RESUME_BURST_QUIET_MS)
 export const SLEEP_TICK_MS = 1000
+export const WORDS_RENEW_MS = 2000 // while the text view is mounted, the screen asks for the words this often (the core's lease is 4 s)
 
 /** The browser's timers and the page's visibility (the Node tests pass their own) */
 export const browserTimers = {
@@ -52,6 +54,7 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
   let quietTimer = null
   let sleepInterval = null
   let sleepEndsAt = 0
+  let wordsRenew = null // the interval that renews the screen's ask for words (null: the view is not mounted)
 
   const str = (key) => strings[key] || key
 
@@ -142,6 +145,13 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
     store.commit('tts/setPreview', { state: p.state === 'loading' || p.state === 'failed' ? p.state : 'idle' })
   }
 
+  /** The word of the sentence being read (the core's meaning of the native range); {id: null} clears it */
+  function applyWord(d) {
+    if (!store || !d) return
+    if (d.id === null || d.id === undefined) store.commit('tts/clearWord')
+    else store.commit('tts/setWord', { id: d.id, start: d.start, end: d.end })
+  }
+
   function show(d) {
     if (store) store.commit('tts/setCurrentSentence', d.id)
     if (typeof d.spine === 'number') spine = d.spine
@@ -209,6 +219,7 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
       // The speech failed: the core paused the session at its saved sentence (ttsSession.js shows the same toast)
       toast?.error((data && data.message) || str('MessageTtsError'))
     } else if (event === 'readAloudSentence') onSentence(data)
+    else if (event === 'readAloudWord') applyWord(data)
     else if (event === 'readAloudPreview') applyPreview(data)
     else if (event === 'ttsSleepTimer') applySleep(data)
   }
@@ -366,6 +377,21 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
     /** The sentences around the one being read, for the text view: {sentences: [{id, text, paragraph}]} */
     getWindow(args) {
       return ask('window', args)
+    },
+
+    /**
+     * The text view asks for the words of the sentence being read (true) or no longer shows them (false). While it is mounted the ask
+     * is renewed: when the view is gone without a destroy (WebView, swipe), nothing renews it and the core turns the words off.
+     */
+    wantWords(on) {
+      const send = (value) => ask('wantWords', { on: value }).catch((e) => log('readAloud (screen): words failed: ' + (e && e.message)))
+      if (!on) {
+        if (wordsRenew !== null) timers.stopEvery(wordsRenew)
+        wordsRenew = null
+        return send(false)
+      }
+      if (wordsRenew === null) wordsRenew = timers.every(() => send(true), WORDS_RENEW_MS)
+      return send(true)
     },
 
     /** The reading history of a book from the core store, oldest first */
