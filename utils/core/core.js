@@ -113,7 +113,7 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     }
   }
   // Read-aloud owned by the core (slice S3a): reads the switch coreRead (default off). Nothing runs until it is on
-  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log, tts: { sentenceDone: (nextSpine) => tts.sentenceDone(nextSpine), resetChapter: () => tts.resetChapter() } })
+  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log, emitToUi: (event, data) => emitToUi(event, data), tts: { sentenceDone: (nextSpine) => tts.sentenceDone(nextSpine), resetChapter: () => tts.resetChapter() } })
   readAloud.start()
 
   // The UI says hello when it opens; the core answers and also sends an event, so both directions can be seen

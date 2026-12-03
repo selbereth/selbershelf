@@ -194,6 +194,7 @@ async function setup({ coreRead = true, known = false, rows, failServer = null, 
   const progress = fakeProgress({ failServer })
   const timers = fakeTimers()
   const logs = []
+  const emits = []
   const mod = readAloudModule(native.bridge, {
     db: dbx.db,
     progress: progress.progress,
@@ -202,12 +203,14 @@ async function setup({ coreRead = true, known = false, rows, failServer = null, 
     log: (m) => logs.push(m),
     setTimer: timers.set,
     clearTimer: timers.clear,
-    tts
+    tts,
+    emitToUi: (event, data) => emits.push({ event, data })
   })
   mod.start()
-  await mod.ready()
+  // A book that never opens holds the queue until its preview timeout: the test fires it itself
+  if (!hang) await mod.ready()
   await settle()
-  return { clock, native, ebook, dbx, progress, timers, logs, mod }
+  return { clock, native, ebook, dbx, progress, timers, logs, mod, emits }
 }
 
 const BOOK = { libraryItemId: 'srv-1', serverConnectionConfigId: 'cfg-1', title: 'Book' }
@@ -341,7 +344,7 @@ await test('while the locations are not known the percent is not written: the sa
   assert.strictEqual(t.progress.writes[0].updatePayload.lastUpdate, t.clock.t, 'the server gets the time of the sentence')
 })
 
-await test('a restored paused session comes back paused at its place, without opening or sending anything', async () => {
+await test('a restored paused session comes back paused at its place; at start its book is previewed (opened), and nothing is sent', async () => {
   const t = await setup({ saved: savedRecord() })
   const st = t.mod.state()
   assert.strictEqual(st.active, true)
@@ -350,7 +353,18 @@ await test('a restored paused session comes back paused at its place, without op
   assert.strictEqual(st.cfi, 'c40')
   assert.strictEqual(st.percent, 13.3)
   assert.strictEqual(st.rate, 1.5, 'the saved speed')
+  assert.strictEqual(t.ebook.opens.length, 1, 'the preview at start opens the book')
+  assert.strictEqual(t.native.calls.length, 0)
+  const pv = t.emits.find((e) => e.event === 'readAloudPreview')
+  assert.ok(pv, 'the preview is emitted to the UI at start')
+  assert.strictEqual(pv.data.state, 'ready')
+  assert.strictEqual(pv.data.currentId, 40)
+})
+
+await test('with the switch off, nothing is previewed or emitted at start', async () => {
+  const t = await setup({ coreRead: false, saved: savedRecord() })
   assert.strictEqual(t.ebook.opens.length, 0)
+  assert.strictEqual(t.emits.length, 0)
   assert.strictEqual(t.native.calls.length, 0)
 })
 
@@ -683,12 +697,10 @@ await test('preview of a restored session opens the book once, shows the sentenc
 
 await test('a restored session whose book does not open in time shows the cover (failed), and nothing is sent', async () => {
   const t = await setup({ hang: true, saved: savedRecord({ playing: false, cfi: 'c160', spine: 2 }) })
-  const pending = t.mod.preview()
+  await t.timers.fire() // the preview at start gives up on the book
   await settle()
-  await t.timers.fire()
-  const p = await pending
-  assert.strictEqual(p.state, 'failed')
   assert.strictEqual(t.native.calls.length, 0)
+  assert.strictEqual(t.emits.find((e) => e.event === 'readAloudPreview').data.state, 'failed')
 })
 
 await test('with the switch off, the new calls answer off and send nothing', async () => {
@@ -696,6 +708,164 @@ await test('with the switch off, the new calls answer off and send nothing', asy
   assert.deepStrictEqual(await t.mod.skip('sentence', 1), { off: true })
   await t.mod.armChapter(2)
   assert.strictEqual(t.native.calls.length, 0)
+})
+
+// ---- contract items of the read-core branch (S5a): media keys, restart fields, focus, sleep, speed, preview at start ----
+const KEYS = { HEADSETHOOK: 79, STOP: 86, NEXT: 87, PREVIOUS: 88, REWIND: 89, FAST_FORWARD: 90, PLAY: 126, PAUSE: 127, PLAY_PAUSE: 85 }
+const key = (t, keyCode) => t.native.emit('mediaKey', { keyCode }, t.clock.t)
+
+await test('restart carries title, author, coverUri, voiceId and lang (null voice when the caller has none)', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10', title: 'Book', author: 'Writer', coverUri: 'file:///c.jpg', lang: 'en' })
+  const a = t.native.callsOf('restart')[0].args
+  assert.strictEqual(a.title, 'Book')
+  assert.strictEqual(a.author, 'Writer')
+  assert.strictEqual(a.coverUri, 'file:///c.jpg')
+  assert.strictEqual(a.lang, 'en')
+  assert.strictEqual(a.voiceId, null)
+  await t.mod.pause()
+  await t.mod.skip('sentence', 1)
+  const b = t.native.callsOf('restart').at(-1).args
+  assert.strictEqual(b.title, 'Book', 'a seek restart carries them too')
+  assert.strictEqual(b.author, 'Writer')
+})
+
+await test('a restored session keeps the notification fields and sends them at its restart', async () => {
+  const t = await setup({ saved: savedRecord({ author: 'Writer', coverUri: 'file:///c.jpg', lang: 'de', voiceId: 'v1' }) })
+  await t.mod.resume()
+  const a = t.native.callsOf('restart')[0].args
+  assert.deepStrictEqual([a.title, a.author, a.coverUri, a.lang, a.voiceId], ['Book', 'Writer', 'file:///c.jpg', 'de', 'v1'])
+})
+
+await test('a seek into the buffer counts only what native queues: the history before the start is not counted', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  // the first send filled the queue to HIGH_WATER (60): the buffer holds 60 sentences from id 10 (ids 10..69)
+  await settle()
+  // skip to id 30: a restart from it inside the buffer
+  t.native.calls.length = 0
+  await t.mod.skip('sentence', 20) // from id 10 (the one being read) to id 30: inside the buffer, a restart from it
+  const sent = t.native.callsOf('speak').reduce((n, c) => n + c.args.sentences.length, 0)
+  // the buffer starts at id 8 (two sentences of history), so id 30 is index 22: native queues 60 - 22 = 38 of it (history not
+  // counted), and the top-up is 60 - 38 = 22 sentences. Counting the history as queued would send none
+  assert.strictEqual(sent, 22, 'the top-up after the seek is HIGH_WATER minus what native queues (history is not queued)')
+})
+
+await test('a media key: play resumes, pause pauses, play/pause and headset toggle, next/previous are sentences, stop stops, other keys nothing', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await settle()
+  key(t, KEYS.PAUSE); await settle()
+  assert.strictEqual(t.native.callsOf('pause').length, 1, 'PAUSE pauses')
+  key(t, KEYS.PLAY); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 1, 'PLAY plays when paused')
+  key(t, KEYS.PLAY); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 1, 'PLAY while playing is nothing')
+  key(t, KEYS.PLAY_PAUSE); await settle()
+  assert.strictEqual(t.native.callsOf('pause').length, 2, 'PLAY_PAUSE pauses when playing')
+  key(t, KEYS.HEADSETHOOK); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 2, 'HEADSETHOOK plays when paused')
+  const restarts = t.native.callsOf('restart').length
+  key(t, KEYS.NEXT); await settle()
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 11, 'NEXT: the sentence after the one being read (10)')
+  key(t, KEYS.PREVIOUS); await settle()
+  assert.strictEqual(t.native.callsOf('restart').at(-1).args.startId, 10, 'PREVIOUS: back one sentence')
+  assert.ok(t.native.callsOf('restart').length > restarts)
+  key(t, KEYS.FAST_FORWARD); await settle()
+  key(t, KEYS.REWIND); await settle()
+  const before = t.native.calls.length
+  key(t, 24); await settle() // KEYCODE_VOLUME_UP: not read aloud's
+  assert.strictEqual(t.native.calls.length, before, 'an unknown key does nothing')
+  key(t, KEYS.STOP); await settle()
+  assert.strictEqual(t.native.callsOf('stop').length, 1, 'STOP stops')
+  assert.strictEqual(t.mod.state().active, false)
+})
+
+await test('a media key with no session does nothing and sends nothing', async () => {
+  const t = await setup()
+  key(t, KEYS.PLAY); await settle()
+  key(t, KEYS.STOP); await settle()
+  assert.strictEqual(t.native.calls.length, 0)
+})
+
+await test('a media key PLAY on a restored session resumes it (opens the book, restarts native at the cursor)', async () => {
+  const t = await setup({ saved: savedRecord() })
+  key(t, KEYS.PLAY); await settle()
+  assert.strictEqual(t.native.callsOf('restart').length, 1)
+  assert.strictEqual(t.mod.state().playing, true)
+})
+
+await test('a transient focus loss: focusGained resumes once; the user pausing meanwhile means no resume', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await settle()
+  t.native.emit('state', { playing: false, reason: 'focus' }, t.clock.t); await settle()
+  assert.strictEqual(t.mod.state().playing, false)
+  t.native.emit('focusGained', {}, t.clock.t); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 1, 'focus back: play is sent')
+  assert.strictEqual(t.mod.state().playing, true)
+  t.native.emit('focusGained', {}, t.clock.t); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 1, 'a second focusGained with nothing paused by focus: nothing')
+
+  t.native.emit('state', { playing: false, reason: 'focus' }, t.clock.t); await settle()
+  await t.mod.pause() // the user paused meanwhile
+  t.native.emit('focusGained', {}, t.clock.t); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 1, 'the user paused: focus back does not resume')
+})
+
+await test('a pause that is not for focus (reason removed or sleep) is not resumed by focusGained', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await settle()
+  t.native.emit('state', { playing: false, reason: 'removed' }, t.clock.t); await settle()
+  t.native.emit('focusGained', {}, t.clock.t); await settle()
+  assert.strictEqual(t.native.callsOf('play').length, 0)
+})
+
+await test('a chapter sleep armed before a session starts is kept for it, and sent once its sentence is queued', async () => {
+  const t = await setup()
+  await t.mod.armChapter(2)
+  assert.strictEqual(t.native.calls.length, 0)
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  for (let i = 0; i < 30 && t.native.queue.length; i++) await t.native.step(CHUNK, t.clock.t)
+  assert.deepStrictEqual(t.native.callsOf('pauseBefore').map((c) => c.args), [{ id: 150 }])
+})
+
+await test('a chapter sleep is armed on a restored (paused) session and sent at its restart', async () => {
+  const t = await setup({ saved: savedRecord({ cfi: 'c40', spine: 1 }) })
+  await t.mod.armChapter(2)
+  assert.strictEqual(t.native.callsOf('pauseBefore').length, 0)
+  await t.mod.resume()
+  for (let i = 0; i < 30 && t.native.queue.length; i++) await t.native.step(CHUNK, t.clock.t)
+  assert.deepStrictEqual(t.native.callsOf('pauseBefore').map((c) => c.args), [{ id: 150 }])
+})
+
+await test('native pauseBefore reached (state sleep): the chapter pause is used up; the next play does not pause it again', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await t.mod.armChapter(2)
+  for (let i = 0; i < 30 && t.native.queue.length; i++) await t.native.step(CHUNK, t.clock.t)
+  t.native.emit('state', { playing: false, reason: 'sleep' }, t.clock.t); await settle()
+  assert.strictEqual(t.mod.state().playing, false)
+  assert.strictEqual(t.mod.state().chapterSleep, null, 'the pause is used up')
+  const n = t.native.callsOf('pauseBefore').length
+  await t.mod.play()
+  for (let i = 0; i < 30 && t.native.queue.length; i++) await t.native.step(CHUNK, t.clock.t)
+  assert.strictEqual(t.native.callsOf('pauseBefore').length, n, 'no new pause for the same chapter')
+})
+
+await test('a native speed change (rate event) is kept by the core, stored, and sent to native nothing', async () => {
+  const t = await setup()
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c10' })
+  await settle()
+  const calls = t.native.calls.length
+  t.native.emit('rate', { rate: 2 }, t.clock.t); await settle()
+  assert.strictEqual(t.mod.state().rate, 2)
+  assert.strictEqual(t.native.calls.length, calls, 'nothing sent back')
+  assert.strictEqual(t.dbx.data.get('readAloud/rate').rate, 2, 'saved as the speed')
+  await t.mod.pause()
+  await t.mod.play()
+  assert.strictEqual(t.native.callsOf('play').at(-1).args.rate, 2, 'the next play uses it')
 })
 
 console.log(`\n${passed} readAloud tests passed`)
