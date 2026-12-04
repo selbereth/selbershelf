@@ -599,14 +599,32 @@ EPUB_START_CFI = "epubcfi(/6/2[c0]!/4/4,/1:0,/1:134)"
 
 def reset_epub_place(report, scenario):
     """Puts the EPUB's saved place back at EPUB_START_CFI (the core's ebook.pageTurn, the same write the reader makes on a turn)
-    and checks it with the read-back. Each run that starts the EPUB from the watch calls this first."""
+    and checks it with the read-back. Each run that starts the EPUB from the watch calls this first.
+    The app is force-stopped first: a read-aloud still playing from the last run saves its place over the reset. The call is sent
+    to a freshly started core, which may not be ready at once, so it is sent again (the same write) until the read-back shows it."""
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    # A process started by a broadcast has no core until the "start" action runs (CoreHost.start): a call before that is never answered.
+    # So the core is started, and the call is sent once a ping is answered ("ping ok=true" in the log).
+    sh("logcat -c")
+    core("start")
+    for _ in range(8):
+        core("ping")
+        time.sleep(4)
+        if "ping ok=true" in adb("logcat", "-d"):
+            break
     args = json.dumps({"localLibraryItemId": BOOK["epub"], "ebookLocation": EPUB_START_CFI, "ebookProgress": 0})
-    core("call", method="ebook.pageTurn", args=args, max=200)
-    time.sleep(3)
-    text, _ = read_back(BOOK["epub"])
-    progress = text.get("progress", "")
+    progress = ""
+    for attempt in range(1, 4):
+        sh("logcat -c")
+        core("call", method="ebook.pageTurn", args=args, max=200)
+        time.sleep(6)
+        text, _ = read_back(BOOK["epub"])
+        progress = text.get("progress", "")
+        if EPUB_START_CFI in progress:
+            break
     report.check(scenario, "EPUB place reset to the start of chapter 1", f"saved place {EPUB_START_CFI}",
-                 progress[:160] or "no progress row", EPUB_START_CFI in progress)
+                 f"{progress[:160] or 'no progress row'} (attempt {attempt})", EPUB_START_CFI in progress)
 
 
 def last_used_check(report, name, w, book, step, want):
