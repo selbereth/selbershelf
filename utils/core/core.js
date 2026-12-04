@@ -18,6 +18,7 @@ import { downloadsModule } from './modules/downloads'
 import { playerModule } from './modules/player'
 import { ttsModule } from './modules/tts'
 import { ttsProgressModule } from './modules/ttsProgress'
+import { ebookPlaceModule } from './modules/ebookPlace'
 import { castModule } from './modules/cast'
 import { oldDataModule } from './modules/oldData'
 import { readAloudModule } from './modules/readAloud'
@@ -71,6 +72,8 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
   // Read-aloud progress while the app's screen is frozen (the watch resumes from it): every finished sentence, throttled (ttsProgress.js)
   const ttsProgress = ttsProgressModule(bridge, { progress, db, now, log })
   ttsProgress.start()
+  // The place an ebook is read at (ebookPlace.js): where a book opens (the newer of the device's and the server's) and the user's page turns
+  ebookPlaceModule(bridge, { db, progress, now, log })
   const sleep = sleepModule(bridge, { tick, db, now, log, emitToUi: (event, data) => emitToUi(event, data), tts })
   sleep.start()
   // The UI mirror of the device data (Phase 6): reads the switch system.flags {coreUi}, default off
