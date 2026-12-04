@@ -982,9 +982,35 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   }
 
   /**
+   * The index the back step counts from when the last back press landed on `landedCfi`: that landing when it is in the paragraph of `i`
+   * (the press stayed there), or when `i` starts a paragraph and the landing is the start of the paragraph before it (native read on
+   * from the landing, so a second press walks on). Otherwise `i`.
+   */
+  async function landingIndex(at, i, landedCfi) {
+    for (let k = i; ; k--) {
+      const c = await at(k)
+      if (!c) break
+      if (c.cfi === landedCfi) return k
+      const q = await at(k - 1)
+      if (!q || q.paragraph !== c.paragraph) break
+    }
+    const before = await at(i - 1)
+    const cur = await at(i)
+    if (!before || !cur || before.paragraph === cur.paragraph) return i
+    for (let k = i - 1; ; k--) {
+      const c = await at(k)
+      if (!c) break
+      if (c.cfi === landedCfi) return k
+      const q = await at(k - 1)
+      if (!q || q.paragraph !== c.paragraph) break
+    }
+    return i
+  }
+
+  /**
    * `n` paragraphs from `idx`, as Kotlin's skip("paragraph") (TtsController.kt:441-460). Back: the start of the current paragraph, or of
-   * the previous one when already at its start. `landedCfi` is the sentence the last back press went to: when it is in the current
-   * paragraph, that paragraph's start is the landing, even if native has read that sentence already (a second press walks on).
+   * the previous one when already at its start. `landedCfi` is the sentence the last back press went to (see landingIndex): a press
+   * that starts there goes on to the paragraph before it.
    */
   async function stepParagraphs(at, idx, n, landedCfi = null) {
     let i = idx
@@ -997,24 +1023,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
         if (!(await at(j + 1))) break
         i = j + 1
       } else {
-        const cur = await at(i)
-        if (!cur) break
-        let from = i
-        if (landedCfi) {
-          // The paragraph's sentences back to the landing (they share its paragraph number)
-          let c = cur
-          for (let m = i; ; m--) {
-            if (c.cfi === landedCfi) {
-              from = m
-              break
-            }
-            const q = await at(m - 1)
-            if (!q || q.paragraph !== cur.paragraph) break
-            c = q
-          }
-        }
+        const from = landedCfi ? await landingIndex(at, i, landedCfi) : i
+        const cur = await at(from)
         const prev = await at(from - 1)
-        if (!prev) break
+        if (!cur || !prev) break
         // The start of the current paragraph, or of the previous one when already at the start
         const p = prev.paragraph === cur.paragraph ? cur.paragraph : prev.paragraph
         let j = from - 1

@@ -896,6 +896,32 @@ await test('REAL handle: back by paragraph while playing walks on when the last 
   assert.strictEqual(restartText(t), realSentence(1, 60), 'and the next press the one before that')
 })
 
+await test('REAL handle: back by paragraph while playing from the start of the next paragraph walks on past the landing (the speech rolled over it)', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(2, 2) }) // sentence 102, paragraph 100-104
+  const speak = async (id) => {
+    t.native.emit('sentenceStart', { id, queued: 1 }, t.clock.t)
+    await settle()
+  }
+  const done = async (id) => {
+    t.native.emit('sentenceDone', { id, queued: 0 }, t.clock.t)
+    await settle()
+  }
+  const first = t.native.callsOf('restart').at(-1).args.startId
+  await speak(first)
+  await t.mod.skip('paragraph', -1) // 102 -> the start of its paragraph, 100
+  const landed = t.native.callsOf('restart').at(-1).args.startId
+  assert.strictEqual(restartText(t), realSentence(2, 0))
+  // Native reads paragraph 100-104 through: 100 is read, then 105 (the next paragraph) is being read when the next press comes
+  for (let k = 0; k < 5; k++) {
+    await speak(landed + k)
+    await done(landed + k)
+  }
+  await speak(landed + 5)
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(restartText(t), realSentence(1, 65), 'the paragraph before the landing (95-99), not the landing again')
+})
+
 await test('REAL handle: a section that never loads ends the read in the error path instead of hanging', async () => {
   const t = await setup({ real: { stallSpine: 1 } })
   let settled = false
