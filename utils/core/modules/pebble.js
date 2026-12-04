@@ -353,10 +353,13 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
       async get(path) {
         const srv = await api.resolveServer({})
         const net = await bridge.call('system', 'network')
-        if (!srv || !net.connected) return { ok: false }
+        // offline is told apart: the phone has no network, so no server can be asked (the hub reads it as no place, see hub.js ebookPlace)
+        if (!net.connected) return { ok: false, offline: true }
+        if (!srv) return { ok: false }
         await api.request({ method: 'GET', endpoint: '/api/me', timeoutMs: 15000 })
         const r = await api.request({ method: 'GET', endpoint: path, timeoutMs: 15000 })
-        if (r.error) return { ok: false }
+        // The HTTP status is kept (api.request): the server's 404 is "no progress yet", any other failure is not known
+        if (r.error) return r.status ? { ok: false, status: r.status } : { ok: false }
         // PebblePrimitives.kt:79: a list answers as a JSON array (the core wraps it as {value})
         const isList = Array.isArray(r.value) && Object.keys(r).length === 1
         return { ok: true, json: isList ? r.value : r }

@@ -66,9 +66,9 @@ export function apiModule(bridge, { log = console.log, db }) {
       if (refreshed.result !== 'success') return { error: 'Authentication failed - login again' }
       r = await send({ method, url, token: refreshed.accessToken, body, timeoutMs })
       if (!r) return { error: 'Failed to retry request after token refresh' }
-      if (!r.ok) return { error: 'Retry request failed with status ' + r.status }
+      if (!r.ok) return { error: 'Retry request failed with status ' + r.status, status: r.status }
     } else if (!r.ok) {
-      return { error: 'Unexpected code ' + r.status }
+      return { error: 'Unexpected code ' + r.status, status: r.status } // the status is kept: a 404 (no progress yet) is not a failure to reach the server
     }
     return parseBody(r.body)
   }

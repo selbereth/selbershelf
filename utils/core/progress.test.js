@@ -143,7 +143,7 @@ const tests = {
     assert.strictEqual(t.requests[1].url, 'https://s/api/me/progress/li-1/ep-2')
   },
   async 'getMedia: server error and no connection are answered as {error}'() {
-    assert.deepStrictEqual(await setup(() => fail).call('getMedia', { ...server, libraryItemId: 'li-1' }), { error: 'Unexpected code 500' })
+    assert.deepStrictEqual(await setup(() => fail).call('getMedia', { ...server, libraryItemId: 'li-1' }), { error: 'Unexpected code 500', status: 500 })
     assert.deepStrictEqual(await setup(unreachable).call('getMedia', { ...server, libraryItemId: 'li-1' }), { error: 'Failed to connect' })
   }
 }

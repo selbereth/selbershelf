@@ -13,6 +13,9 @@ and the swipe rerun: read-aloud, paused, swiped away, reopened, play.
   python3 scripts/e2e/watch-buttons.py --setup --epub EPUB --audio M4A      # switches, imports (debug receivers), force-stop
   python3 scripts/e2e/watch-buttons.py --out DIR [--scenarios audio:a,epub:b] [--swipe-rerun] [--paragraphs] [--last-used]
 
+The never-read check (--fresh, after --setup-fresh): long-read-aloud.epub imported with no progress, started from the watch with the app
+closed and with the app open then sent home. It starts from the beginning of the book (no refusal, no place needed).
+
 The last-used checks (--last-used, --scenarios "" to run only them): audiobook and read-aloud in both orders; the watch's status
 shows the book used last, and play/pause acts on it, in playing, paused, UI opened and closed, swiped away and force-stopped.
 
@@ -40,8 +43,10 @@ CORE_RX = f"{PKG}/com.audiobookshelf.app.core.CoreDebugReceiver"
 MAIN = f"{PKG}/com.audiobookshelf.app.MainActivity"
 DEVICE_EPUB = "/data/local/tmp/read-e2e-long.epub"
 DEVICE_AUDIO = "/data/local/tmp/debug-book-3ch.m4a"
-BOOK = {"audio": "local-watch-audio", "epub": "local-watch-epub"}
-TITLE = {"audio": "WatchAudio", "epub": "WatchEpub"}
+DEVICE_FRESH = "/data/local/tmp/long-read-aloud.epub"
+FRESH_EPUB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "utils", "tts", "golden", "e2e", "long-read-aloud.epub")
+BOOK = {"audio": "local-watch-audio", "epub": "local-watch-epub", "fresh": "local-watch-fresh"}
+TITLE = {"audio": "WatchAudio", "epub": "WatchEpub", "fresh": "WatchFresh"}
 AUDIO_CHAPTERS = "Chapter_One|0|90;Chapter_Two|90|180;Chapter_Three|180|270"
 STATE = {0: "NOTHING", 1: "PAUSED", 2: "PLAYING", 3: "LOADING", 4: "ERROR"}
 PAUSED_STATE, PLAYING_STATE = 1, 2
@@ -105,6 +110,14 @@ def setup(epub, audio):
     time.sleep(3)
     sh("am broadcast -n " + CORE_RX + " --es action importAudio --es path " + DEVICE_AUDIO + " --es id " + BOOK["audio"]
        + " --es title " + TITLE["audio"] + " --ef duration 270 --es chapters " + shlex.quote(AUDIO_CHAPTERS))
+    time.sleep(3)
+    sh(f"am force-stop {PKG}")
+
+
+def setup_fresh(epub):
+    """A book never read: imported with no progress (a new id, so no local progress row and no session of its own)"""
+    adb("push", epub, DEVICE_FRESH, timeout=120)
+    sh(f"am broadcast -n {CORE_RX} --es action importBook --es path {DEVICE_FRESH} --es id {BOOK['fresh']} --es title {TITLE['fresh']}")
     time.sleep(3)
     sh(f"am force-stop {PKG}")
 
@@ -220,7 +233,7 @@ def start_book(w, kind):
         if not status or status.get(1) != 2:
             note = f"no PLAYING reply within the wait (attempt {attempt + 1}, index {index})"
             continue
-        kind_ok = status.get(9) == (KIND_EPUB if kind == "epub" else KIND_AUDIO)
+        kind_ok = status.get(9) == (KIND_AUDIO if kind == "audio" else KIND_EPUB)
         if status.get(2) == TITLE[kind] and kind_ok:
             return status, f"playing after index={index} (attempt {attempt + 1}, list {labels})"
         note = f"started {status.get(2)!r} kind {status.get(9)} for {TITLE[kind]} at index {index} of {labels} (attempt {attempt + 1})"
@@ -597,6 +610,43 @@ def buttons_check(report, name, w, book, step, before):
     report.check(name, f"{step}: play/pause (1) acts on {book}", f"{TITLE[book]} {STATE[want]}", decode(after) if after else "no reply", good)
 
 
+def run_fresh(report, state):
+    """A book never read (no saved place), started from the watch: the app closed (state "closed") or its UI open and then sent home
+    (state "open"). It must start from the beginning of the book, as the phone does, and the watch is not told it cannot find a place."""
+    name = f"fresh-{state}"
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    sh("logcat -c")
+    if state == "open":
+        sh(f"am start -n {MAIN}")
+        time.sleep(6)
+        sh("input keyevent 3")
+        time.sleep(2)
+    w = Watch()
+    before, _ = read_back(BOOK["fresh"])
+    report.check(name, "no saved place before the start (read-back)", "no progress row, no session",
+                 before.get("progress", "no progress row") + " | " + before.get("session", "no session")[:80],
+                 "progress" not in before and "session" not in before)
+    status, note = start_book(w, "fresh")
+    report.check(name, "start the never-read book from the watch", "PLAYING WatchFresh as an EPUB",
+                 f"{note}: {decode(status) if status else 'no reply'}", bool(status) and status.get(1) == PLAYING_STATE and status.get(2) == TITLE["fresh"])
+    if not status:
+        return
+    time.sleep(6)
+    status = w.status()
+    report.check(name, "the status after 6 s: playing, the book's first chapter at its start", "PLAYING, chapter 1, position 0",
+                 decode(status) if status else "no reply",
+                 bool(status) and status.get(1) == PLAYING_STATE and status.get(6) == 1 and (status.get(10) or 0) <= 1)
+    text, _ = read_back(BOOK["fresh"])
+    report.info(name, "saved place after the start (read-back)", text.get("progress", "no progress row yet") + " | " + text.get("session", "")[:120])
+    log = adb("logcat", "-d", "-v", "epoch")
+    with open(os.path.join(report.out, f"logcat-{name}.txt"), "w") as f:
+        f.write(log)
+    bad = sorted({line.strip()[:200] for line in log.splitlines() if FAILURE_RX.search(line) or "Could not get your place" in line})
+    report.check(name, "no 'command failed' / 'watch failed' / crash / 'could not get your place' in logcat", "none",
+                 "; ".join(bad[:3]) if bad else "none", not bad)
+
+
 def run_last_used(report, order):
     """Audiobook and read-aloud in both orders: the first is played and paused from the watch, the second is started (so it
     was used last). Then the status and the play/pause button are checked in each app state."""
@@ -650,6 +700,8 @@ def main():
     parser.add_argument("--scenarios", default="audio:a,audio:b,audio:c,audio:d,epub:a,epub:b,epub:c,epub:d")
     parser.add_argument("--swipe-rerun", action="store_true")
     parser.add_argument("--last-used", action="store_true", help="the last-used checks: audiobook and read-aloud in both orders, per app state")
+    parser.add_argument("--setup-fresh", action="store_true", help="import utils/tts/golden/e2e/long-read-aloud.epub with no progress (the never-read book)")
+    parser.add_argument("--fresh", action="store_true", help="the never-read start from the watch: app closed, and app open then sent home")
     args = parser.parse_args()
     guard()
     if args.setup:
@@ -657,6 +709,10 @@ def main():
             sys.exit("--setup needs --epub and --audio")
         setup(args.epub, args.audio)
         print("setup done")
+        return 0
+    if args.setup_fresh:
+        setup_fresh(FRESH_EPUB)
+        print("setup-fresh done")
         return 0
     if not args.out:
         sys.exit("--out is required")
@@ -681,6 +737,13 @@ def main():
                 run_last_used(report, order)
             except Exception as error:
                 report.check(f"last-{order[0]}-then-{order[1]}", "scenario ran to the end", "no exception", repr(error)[:200], False)
+            report.save()
+    if args.fresh:
+        for state in ("closed", "open"):
+            try:
+                run_fresh(report, state)
+            except Exception as error:
+                report.check(f"fresh-{state}", "scenario ran to the end", "no exception", repr(error)[:200], False)
             report.save()
     if args.paragraphs:
         try:

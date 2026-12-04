@@ -251,7 +251,7 @@ const tests = {
   'get: no server or no connection answers not ok, with no request': async () => {
     quote('PebblePrimitives', 'if (DeviceManager.serverConnectionConfig == null || !DeviceManager.checkConnectivity(context)) return')
     const offline = world({ connected: false })
-    assert.deepEqual(await offline.mod.native.api.get('/api/libraries'), { ok: false })
+    assert.deepEqual(await offline.mod.native.api.get('/api/libraries'), { ok: false, offline: true })
     assert.ok(!offline.has('api.request'))
   },
 
@@ -262,6 +262,12 @@ const tests = {
     const r = await mod.native.api.get('/api/libraries')
     assert.deepEqual(w.calls.filter((c) => c.startsWith('api.request')), ['api.request /api/me', 'api.request /api/libraries'])
     assert.deepEqual(r, { ok: true, json: [{ id: 'l1' }] })
+  },
+
+  'get: a failed request keeps its HTTP status (a 404 is no progress yet, not a failure to reach the server)': async () => {
+    const { mod } = world({ requests: { '/api/me/progress/li1': { error: 'Unexpected code 404', status: 404 }, '/api/me/progress/li2': { error: 'Unexpected code 500', status: 500 } } })
+    assert.deepEqual(await mod.native.api.get('/api/me/progress/li1'), { ok: false, status: 404 })
+    assert.deepEqual(await mod.native.api.get('/api/me/progress/li2'), { ok: false, status: 500 })
   },
 
   'the watch shows the player playing state from lazyIsPlaying, not isPlaying': async () => {

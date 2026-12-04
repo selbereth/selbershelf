@@ -46,7 +46,7 @@ const tests = {
   async 'errors: status, connect failure, invalid body'() {
     let mode = 500
     const t = setup(() => { if (mode === 'throw') throw new Error('x'); return mode === 'bad' ? ok('<html>') : { status: mode, headers: {}, body: '' } })
-    assert.deepStrictEqual(await t.api.request(req), { error: 'Unexpected code 500' })
+    assert.deepStrictEqual(await t.api.request(req), { error: 'Unexpected code 500', status: 500 })
     mode = 'throw'
     assert.deepStrictEqual(await t.api.request(req), { error: 'Failed to connect' })
     mode = 'bad'

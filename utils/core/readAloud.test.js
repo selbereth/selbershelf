@@ -8,7 +8,7 @@ import { readAloudModule, wordSpan, WORDS_LEASE_MS, LOW_WATER, HIGH_WATER, CHUNK
 import { HISTORY_SENTENCES } from './modules/ttsSentences'
 import { ebookSentencesModule } from './modules/ebookSentences'
 import { EpubCFI } from 'epubjs'
-import { parseHTML } from 'linkedom'
+import { realEpubBook, realCfi, realSentence } from './testing/realEpub'
 
 let passed = 0
 const test = async (name, fn) => {
@@ -85,52 +85,6 @@ async function* earlierBlocks({ startSpine: spine, startCfi: cfi }) {
     const sentences = []
     for (let i = 0; i < (k < 0 ? N : k); i++) if (SENTENCES[i].spine === sp) sentences.push({ id: -1, text: SENTENCES[i].text, cfi: SENTENCES[i].cfi, spine: sp, paragraph: Math.floor(i / 5) + 1 })
     yield { spine: sp, sentences }
-  }
-}
-
-/**
- * A real EPUB stand-in for the real handle: three spine items (front matter of 30 sentences, chapters one and two of 70 each), five
- * sentences to a paragraph, real epub.js-style CFIs. The section loads are the fake part; sentenceStream and earlierSections (ttsSentences.js)
- * run on it as they do on epub.js. stallSpine: that section's load never settles (the read would hang without a bound).
- */
-const REAL_SIZES = [30, 70, 70]
-const realSentence = (spine, k) => `Chapter ${spine} sentence ${k} is here.`
-const realCfi = (spine, k) => `epubcfi(/6/${2 * (spine + 1)}!/4/${2 * (k + 1)}:0)`
-function realEpubBook({ stallSpine = null, noLocations = false } = {}) {
-  const sections = REAL_SIZES.map((size, spine) => {
-    let k = 0
-    const body = []
-    for (let p = 0; p < size / 5; p++) body.push('<p>' + [0, 1, 2, 3, 4].map((j) => realSentence(spine, p * 5 + j)).join(' ') + '</p>')
-    return {
-      index: spine,
-      href: `s${spine}.xhtml`,
-      async load() {
-        if (stallSpine === spine) return new Promise(() => {})
-        k = 0
-        const doc = parseHTML('<html><body>' + body.join('') + '</body></html>').document
-        // linkedom has no Range.setStart; the fake cfiFromRange ignores the range, so an inert one is enough
-        doc.createRange = () => ({ setStart() {}, setEnd() {} })
-        this.document = doc
-      },
-      unload() {},
-      // readSection asks once per sentence, in reading order, so the n-th call is the n-th sentence of the section
-      cfiFromRange: () => realCfi(spine, k++)
-    }
-  })
-  const bySpine = (x) => {
-    if (typeof x === 'number') return sections[x]
-    const m = /^epubcfi\(\/6\/(\d+)/.exec(String(x))
-    if (m) return sections[Number(m[1]) / 2 - 1]
-    return sections.find((s) => s.href === x)
-  }
-  return {
-    spine: { length: sections.length, get: bySpine },
-    packaging: { metadata: { language: 'en' } },
-    navigation: { toc: [{ id: 'one', label: 'One', href: 's1.xhtml' }, { id: 'two', label: 'Two', href: 's2.xhtml' }] },
-    load: async () => {},
-    // noLocations: the background generation never finishes (a restored session that was swiped away; its locations are not known)
-    locations: { load() {}, generate: noLocations ? () => new Promise(() => {}) : async () => {}, length: () => 1, percentageFromCfi: () => 0, cfiFromPercentage: () => null },
-    destroy() {}
   }
 }
 

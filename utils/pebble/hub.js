@@ -427,16 +427,20 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
       return (response.json.lastUpdate || 0) > (local.lastUpdate || 0) ? response.json : local
     }
     if (response.ok) return response.json || {}
-    // 404: the server has no place for this book yet, so the start is right. Any other failure (offline, signed out, a server error) means
-    // the place is not known: reading from the start would be saved over the real one when it stops
-    return response.status === 404 ? {} : { unknown: true }
+    // No place: the server's 404 (no progress yet), or no network (no place can be asked for: the core's own saved place of the book
+    // still wins, readAloud.startFresh). Any other failure (signed out, a server error) means the place is not known: reading from the
+    // start would be saved over the real one when it stops
+    return response.status === 404 || response.offline ? {} : { unknown: true }
   }
 
   async function startEpub(book) {
     await native.audio.pause() // only one thing owns playback
     const place = await ebookPlace(book)
     if (place.unknown) return errorStatus('Could not get your place in the book: try again when online')
-    const cfi = String(place.ebookLocation || '').startsWith('epubcfi') ? place.ebookLocation : ''
+    // A saved place that is not a CFI cannot be read: it is not a reason to start from the top of the book
+    const saved = String(place.ebookLocation || '')
+    if (saved && !saved.startsWith('epubcfi')) return errorStatus('Could not read your place in the book')
+    const cfi = saved
     await native.tts.startNew({
       libraryItemId: book.libraryItemId,
       localLibraryItemId: book.localLibraryItemId,

@@ -8,7 +8,10 @@ import assert from 'node:assert'
 import { createBridge } from './bridge'
 import { pebbleModule } from './modules/pebble'
 import { readAloudModule } from './modules/readAloud'
-import { CMD, KEY, KIND, STATE } from '../pebble/protocol'
+import { ebookSentencesModule } from './modules/ebookSentences'
+import { EpubCFI } from 'epubjs'
+import { realEpubBook, realCfi, realSentence } from './testing/realEpub'
+import { CMD, KEY, KIND, LEVEL, STATE } from '../pebble/protocol'
 
 const N = 300
 // Sentences 0-149 are in chapter 1 (spine 1), 150-299 in chapter 2 (spine 2). The cfi of sentence i is 'c' + i
@@ -67,20 +70,21 @@ function fakeEbook() {
  * One app process: the native side, the core's read-aloud and the core's pebble (the hub). `store` is the core's database, which is
  * what survives the app being gone: a second process on the same store is the app started again.
  */
-function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true, holdImport = false } = {}) {
+function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true, holdImport = false, ebook = null, api: apiOver = null, connected = true, libraryId = null, localBooks = [] } = {}) {
   // holdImport: the native read of the old read-aloud data does not answer until `releaseImport()` (the start of the core waits for it)
   let releaseImport = () => {}
   const importHeld = holdImport ? new Promise((resolve) => { releaseImport = resolve }) : null
   const w = {
-    sent: [], calls: [], hangRestart: false, failRestart: false, ebook: fakeEbook(), releaseImport: () => releaseImport(), clock,
+    sent: [], calls: [], restarts: [], connected, hangRestart: false, failRestart: false, ebook: ebook || fakeEbook(), releaseImport: () => releaseImport(), clock,
     device: { ...DEVICE, ...(device || {}) }, // the device record: lastPlaybackSession is what the watch's audiobook is read from
     player: { live: false, loaded: false, idle: false, session: null }
   }
   const answer = async (connector, method, args) => {
-    if (connector === 'system') return method === 'flags' ? { coreRead: true } : { connected: true }
+    if (connector === 'system') return method === 'flags' ? { coreRead: true } : { connected: w.connected }
     if (connector === 'tts' && importHeld) await importHeld
     if (connector === 'readAloud') {
       w.calls.push(method)
+      if (method === 'restart') w.restarts.push(args)
       if (method === 'restart' && w.hangRestart) return new Promise(() => {})
       if (method === 'restart' && w.failRestart) throw new Error('native refused restart')
       if (method === 'play' && w.hangPlay) return new Promise(() => {})
@@ -104,7 +108,8 @@ function process_({ store = new Map(), clock = { t: BASE }, device = null, emitO
       if (method === 'savedRate') return 1
       if (method === 'device.volume') return 0
       if (method === 'pebble.send') { w.sent.push(args.items); return {} }
-      if (method === 'local.books') return []
+      if (method === 'local.books') return localBooks
+      if (method === 'api.lastLibraryId') return libraryId || '' // no library: an empty answer (null would be read as {})
       return {}
     }
     return {}
@@ -137,13 +142,48 @@ function process_({ store = new Map(), clock = { t: BASE }, device = null, emitO
   const timers = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t }
   const readAloud = readAloudModule(bridge, { db, progress: { updateMedia: async () => ({}) }, ebook: w.ebook, now: () => clock.t, log: () => {}, setTimer: timers, clearTimer: clearTimeout, tts: null, emitToUi: () => {} })
   readAloud.start()
-  const api = { resolveServer: async () => null, request: async () => ({ error: 'offline' }) }
+  const api = apiOver || { resolveServer: async () => null, request: async () => ({ error: 'offline' }) }
   const mod = pebbleModule(bridge, { api, server: {}, db, readAloud, log: () => {}, sleep: async () => {}, applyWaitMs: 50, now: () => clock.t })
   return { w, bridge, mod, readAloud, store, clock, ready: async () => { await readAloud.ready(); await settle() }, emit: (reason) => emit(reason) }
 }
 
 /** The watch's command, as the native side hands it to the core (`run` is the entry point the core serves) */
 const command = (p, c) => within(p.mod.run('handle', [{ [KEY.Command.id]: c }]), 3000, 'command ' + c)
+
+// ---- a book started from the watch with no screen: the real ebook handle (the stand-in EPUB of readAloud.test.js), and the server ----
+/** The server's answers the watch's book list and start ask for; a missing endpoint is the 404 the server gives */
+const LIBRARY = { libraries: [{ id: 'lib1', mediaType: 'book' }] }
+const SHELVES = { value: [{ type: 'book', label: 'Continue', entities: [{ id: 'li1', mediaType: 'book', media: { metadata: { title: 'Dune' }, numTracks: 0, ebookFormat: 'epub' } }] }] }
+/** What api.js answers for a failed request: the error text and the HTTP status */
+const NOT_FOUND = { error: 'Unexpected code 404', status: 404 }
+const SERVER_ERROR = { error: 'Unexpected code 500', status: 500 }
+const LOCAL_EPUB = { id: 'd1', libraryItemId: 'li1', title: 'Dune', hasAudio: false, hasEpub: true }
+/** The core's api: the server's progress for li1 is `progress` (a result of api.request); the library and shelves are as above */
+function serverApi(progress) {
+  const routes = { '/api/libraries': LIBRARY, '/api/libraries/lib1/personalized?minified=1': SHELVES, '/api/me/progress/li1': progress }
+  return {
+    resolveServer: async () => ({ address: 'http://a', token: 't', serverConnectionConfigId: 'cfg-1' }),
+    request: async ({ endpoint }) => routes[endpoint] || NOT_FOUND
+  }
+}
+/** The EPUB the watch opens: the real handle (ebookSentences.js) over the stand-in book, with the saved place the core asks for */
+const realBook = () => ({
+  open: async (args, opts = {}) => ebookSentencesModule(null, { api: null }).handleOf(realEpubBook(), { savedLocations: opts.savedLocations || null, compareCfi: (a, b) => new EpubCFI().compare(a, b) })
+})
+/** The watch opens the list (the shelves are loaded from the server, or the downloads) */
+async function watchBrowse(p) {
+  await within(p.mod.run('handle', [{ [KEY.Command.id]: CMD.BROWSE, [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }]), 3000, 'browse')
+}
+/** The watch starts the book at (shelf, item) in its EPUB format, then the test lets the core settle */
+async function watchStart(p, shelf = 0, item = 0) {
+  await within(p.mod.run('handle', [{ [KEY.Command.id]: CMD.START_BOOK, [KEY.ArgShelf.id]: shelf, [KEY.ArgItem.id]: item, [KEY.ArgFormat.id]: 255 }]), 3000, 'start')
+  await settle()
+}
+/** The watch opens the list, then starts the first book in it */
+async function startBookFromWatch(p, shelf = 0, item = 0) {
+  await watchBrowse(p)
+  await watchStart(p, shelf, item)
+}
 /** The last status the watch was sent, by name */
 function lastStatus(w) {
   const items = w.sent.filter((items) => items.some(([id]) => id === KEY.State.id)).pop()
@@ -413,7 +453,7 @@ const tests = {
     const before = sentCount(p.w)
     await command(p, CMD.CHAPTER_NEXT)
     assert.equal(sentCount(p.w), before + 1, 'the command was answered with a status')
-    assert.notEqual(lastStatus(p.w).state, STATE.ERROR)
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, lastStatus(p.w).title)
   },
 
   'a failing chapter skip is answered with an error at once, not left without an answer': async () => {
@@ -466,6 +506,80 @@ const tests = {
     await p.readAloud.startFresh({ localLibraryItemId: 'd1', title: 'Dune', cfi: 'c10', serverConnectionConfigId: 'cfg-1' })
     await command(p, CMD.PLAY_PAUSE)
     assert.equal(lastStatus(p.w).state, STATE.PAUSED)
+  },
+
+  // ---- a book started from the watch with no screen (the start of the EPUB): the real ebook handle, and the server's answer for the place ----
+
+  'never read (server 404) from the watch: starts from the beginning of the book, the same as the phone with no place': async () => {
+    const p = process_({ ebook: realBook(), api: serverApi(NOT_FOUND) })
+    await p.ready()
+    await startBookFromWatch(p)
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, 'the watch is not told it cannot find the place: ' + lastStatus(p.w).title)
+    const first = p.w.restarts[0]
+    assert.ok(first, 'the book was started')
+    assert.equal(first.startId, undefined, 'no place to start from')
+    assert.equal(first.sentences[0].text, realSentence(0, 0), 'the front matter is read too, from its first sentence')
+    // The phone's own start with no place (EpubReader: the reader is at the top of the book) sends the same first batch
+    const phone = process_({ ebook: realBook() })
+    await phone.ready()
+    await phone.readAloud.startFresh({ localLibraryItemId: null, libraryItemId: 'li1', title: 'Dune', cfi: '', keepProgress: true, serverConnectionConfigId: 'cfg-1' })
+    assert.deepEqual(first.sentences, phone.w.restarts[0].sentences)
+    assert.equal(first.startId, phone.w.restarts[0].startId)
+  },
+
+  'a saved place on the server is where the watch starts it': async () => {
+    const p = process_({ ebook: realBook(), api: serverApi({ ebookLocation: realCfi(1, 10), ebookProgress: 0.3, lastUpdate: 5, currentTime: 0 }) })
+    await p.ready()
+    await startBookFromWatch(p)
+    assert.equal(p.readAloud.state().cfi, realCfi(1, 10))
+    assert.equal(p.w.restarts[0].sentences.find((s) => s.id === p.w.restarts[0].startId).text, realSentence(1, 10))
+  },
+
+  'audiobook progress only (no ebook place on the same item) from the watch: starts from the beginning': async () => {
+    const p = process_({ ebook: realBook(), api: serverApi({ ebookLocation: '', ebookProgress: 0, currentTime: 120, lastUpdate: 9 }) })
+    await p.ready()
+    await startBookFromWatch(p)
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, lastStatus(p.w).title)
+    assert.equal(p.w.restarts[0].startId, undefined)
+    assert.equal(p.w.restarts[0].sentences[0].text, realSentence(0, 0))
+  },
+
+  'a saved place that cannot be read is refused from the watch, and nothing is sent or saved': async () => {
+    // not a CFI, and a CFI that does not parse
+    for (const ebookLocation of ['bad-place', 'epubcfi(/6/4!/4/']) {
+      const p = process_({ ebook: realBook(), api: serverApi({ ebookLocation, ebookProgress: 0.3, lastUpdate: 5 }) })
+      await p.ready()
+      await startBookFromWatch(p)
+      assert.equal(lastStatus(p.w).state, STATE.ERROR, 'refused: ' + ebookLocation + ' (' + JSON.stringify(lastStatus(p.w)) + ')')
+      assert.equal(p.w.restarts.length, 0, 'native is not told to speak the book from its top: ' + ebookLocation)
+      assert.ok(!p.store.has('readAloud/session'), 'no session is saved over the place: ' + ebookLocation) // the core's record of the session (readAloud.js KEY)
+    }
+  },
+
+  'the server cannot answer (an error other than not found) from the watch: refused, the book is not started from the top': async () => {
+    const p = process_({ ebook: realBook(), api: serverApi(SERVER_ERROR) })
+    await p.ready()
+    await startBookFromWatch(p)
+    assert.equal(lastStatus(p.w).state, STATE.ERROR)
+    assert.equal(p.w.restarts.length, 0)
+  },
+
+  'offline from the watch, with no place to ask for: starts from the beginning (no position)': async () => {
+    const p = process_({ ebook: realBook(), api: serverApi(NOT_FOUND) })
+    await p.ready()
+    await watchBrowse(p) // the list was loaded while online
+    p.w.connected = false
+    await watchStart(p)
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, lastStatus(p.w).title)
+    assert.equal(p.w.restarts[0].sentences[0].text, realSentence(0, 0))
+  },
+
+  'a downloaded book never read, linked to the server (server 404): starts from the beginning': async () => {
+    const p = process_({ ebook: realBook(), api: serverApi(NOT_FOUND), localBooks: [LOCAL_EPUB] })
+    await p.ready()
+    await startBookFromWatch(p, 1, 0) // shelf 1: the downloads, after the server's shelf
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, lastStatus(p.w).title)
+    assert.equal(p.w.restarts[0].sentences[0].text, realSentence(0, 0))
   }
 }
 
