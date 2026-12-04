@@ -12,11 +12,15 @@
  * Retries, the token refresh and the timeouts are api.js's and this module's decisions, not native's.
  */
 import * as rules from './dbRules'
+import { isHeld } from './serverPlace'
 
 /** The endpoint of one item's progress; an empty episode id means the book (the server's rule) */
 export function progressEndpoint(libraryItemId, episodeId) {
   return episodeId ? `/api/me/progress/${libraryItemId}/${episodeId}` : `/api/me/progress/${libraryItemId}`
 }
+
+/** The answer while the server's place of an item is held (serverPlace.js): the place is not sent */
+export const HELD_PLACE = 'the server place is not known yet (held)'
 
 export function progressModule(bridge, { api, db }) {
   const GET_PROGRESS_TIMEOUT = 3000
@@ -36,6 +40,8 @@ export function progressModule(bridge, { api, db }) {
   async function updateMedia(a) {
     // Without the item id the endpoint would be /api/me/progress/ (no item): not sent
     if (!a.libraryItemId) return { error: 'No library item id for this progress' }
+    // A place is not sent while the server's place is held (serverPlace.js): the device's place would overwrite the server's
+    if (Object.prototype.hasOwnProperty.call(a.updatePayload || {}, 'ebookLocation') && (await isHeld(db, a.libraryItemId))) return { error: HELD_PLACE }
     const endpoint = progressEndpoint(a.libraryItemId, a.episodeId)
     return outcome(await api.request({ method: 'PATCH', endpoint, payload: a.updatePayload, ...server(a) }))
   }

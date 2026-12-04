@@ -92,7 +92,9 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
       voiceId: null,
       lang: metadata.language || null,
       cfi: startCfi || null,
-      keepProgress: meta.keepProgress !== false
+      keepProgress: meta.keepProgress !== false,
+      // The screen does not ask the server for the place it starts from: the core holds the place until the server answers (serverPlace.js)
+      serverPlaceKnown: false
     }
   }
 
@@ -218,6 +220,8 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
     } else if (event === 'readAloudError') {
       // The speech failed: the core paused the session at its saved sentence (ttsSession.js shows the same toast)
       toast?.error((data && data.message) || str('MessageTtsError'))
+    } else if (event === 'readAloudNotice') {
+      toast?.info?.((data && data.message) || '')
     } else if (event === 'readAloudSentence') onSentence(data)
     else if (event === 'readAloudWord') applyWord(data)
     else if (event === 'readAloudPreview') applyPreview(data)

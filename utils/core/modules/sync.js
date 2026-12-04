@@ -3,6 +3,7 @@
  * sendSyncLocalSessions, and AbsDatabase.syncLocalSessionsWithServer). Served as `sync.syncLocalSessionsWithServer` -> {} or {error}.
  */
 import * as rules from './dbRules'
+import { isHeld } from './serverPlace'
 
 const C = rules.COLLECTIONS
 
@@ -47,9 +48,14 @@ export function syncModule(bridge, { log = console.log, db, api }) {
         })
         updated++
       } else if (local.lastUpdate > server.lastUpdate && local.ebookLocation != null && local.ebookLocation !== server.ebookLocation) {
-        log(`sync: Local progress for ebook item "${rules.mediaItemIdOf(server)}" is more recent than the server's, sending ebook progress`)
-        const r = await call(config, { method: 'PATCH', endpoint: '/api/me/progress/' + local.libraryItemId, payload: { ebookLocation: local.ebookLocation, ebookProgress: local.ebookProgress, lastUpdate: local.lastUpdate } })
-        if (!r.error) log(`sync: Updated server ebook progress for item "${rules.mediaItemIdOf(server)}"`)
+        if (await isHeld(db, local.libraryItemId)) {
+          // The server's place is not known yet (a read-aloud started without it, serverPlace.js): the device's place is not sent
+          log(`sync: ebook place of item "${rules.mediaItemIdOf(server)}" is held until the server's place is known, not sent`)
+        } else {
+          log(`sync: Local progress for ebook item "${rules.mediaItemIdOf(server)}" is more recent than the server's, sending ebook progress`)
+          const r = await call(config, { method: 'PATCH', endpoint: '/api/me/progress/' + local.libraryItemId, payload: { ebookLocation: local.ebookLocation, ebookProgress: local.ebookProgress, lastUpdate: local.lastUpdate } })
+          if (!r.error) log(`sync: Updated server ebook progress for item "${rules.mediaItemIdOf(server)}"`)
+        }
       } else {
         upToDate++
       }

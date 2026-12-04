@@ -414,32 +414,35 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
 
   /**
    * From where the reader is: the newer of the download's place and the server's (a download that is linked to the server asks it
-   * too, as the audiobook start does). A server place that cannot be read is not a reason to start from the top: the download's
-   * place is used, or, for a server book, the start is refused (see startEpub).
+   * too, as the audiobook start does). Answers { place, serverKnown }: serverKnown is false when the server did not answer (offline,
+   * slow, an error), and the place is then the download's, or none (the start of the book). A 404 is an answer: no place yet.
    */
   async function ebookPlace(book) {
     const local = book.localLibraryItemId ? (await native.local.ebookProgress(book.localLibraryItemId)) || {} : null
-    if (local && !book.libraryItemId) return local
+    if (local && !book.libraryItemId) return { place: local, serverKnown: true }
     const response = await native.api.get(`/api/me/progress/${book.libraryItemId}`)
+    const answered = response.ok || response.status === 404
     if (local) {
       // The download's place is known: the server's place wins only when it is newer (a failed or missing server answer keeps the download's)
-      if (!response.ok || !response.json || !response.json.ebookLocation) return local
-      return (response.json.lastUpdate || 0) > (local.lastUpdate || 0) ? response.json : local
+      if (!response.ok || !response.json || !response.json.ebookLocation) return { place: local, serverKnown: answered }
+      return { place: (response.json.lastUpdate || 0) > (local.lastUpdate || 0) ? response.json : local, serverKnown: true }
     }
-    if (response.ok) return response.json || {}
-    // No place: the server's 404 (no progress yet) is a book never read, so from the start is right. No network: the server's place
-    // cannot be asked for, so only a place the device keeps is used (the core's own place wins over the start, see devicePlaceOf).
-    // Otherwise the start would be saved over the real place when it stops. Any other failure (signed out, a server error) means the
-    // place is not known either
-    if (response.status === 404) return {}
-    if (response.offline) return (await devicePlaceOf(book)) ? {} : { unknown: true }
-    return { unknown: true }
+    if (response.ok) return { place: response.json || {}, serverKnown: true }
+    // No place: the server's 404 (no progress yet) is a book never read, so from the start is right. Any other failure: the server's
+    // place is not known. The read starts anyway, and the core holds the place until the server answers (serverPlace.js)
+    return { place: {}, serverKnown: response.status === 404 }
+  }
+
+  /** A downloaded copy of the book with its ebook file is on the device, or the device keeps this book's read-aloud session: it can be read offline */
+  async function readableOffline(book) {
+    if (book.localLibraryItemId) return true
+    if (localBooks.some((b) => b.hasEpub && b.libraryItemId && b.libraryItemId === book.libraryItemId)) return true
+    return devicePlaceOf(book)
   }
 
   /**
    * Whether the device keeps a place of this server book: its read-aloud session, the one the core saved last (the snapshot the
-   * core writes while it reads), is this book's and is kept (not a private session). Only that last session is visible here: a
-   * place of another book read earlier is not seen, and the start is refused instead (the safe side).
+   * core writes while it reads), is this book's and is kept (not a private session). Only that last session is visible here.
    */
   async function devicePlaceOf(book) {
     const snapshot = (await native.tts.state()).snapshot
@@ -455,8 +458,9 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
 
   async function startEpub(book) {
     await native.audio.pause() // only one thing owns playback
-    const place = await ebookPlace(book)
-    if (place.unknown) return errorStatus('Could not get your place in the book: try again when online')
+    const { place, serverKnown } = await ebookPlace(book)
+    // No server place and no file to read: there is nothing to start from, so it is refused (the book cannot be read offline)
+    if (!serverKnown && !(await readableOffline(book))) return errorStatus('Could not get your place in the book: try again when online')
     // A saved place that is not a CFI cannot be read: it is not a reason to start from the top of the book
     const saved = String(place.ebookLocation || '')
     if (saved && !saved.startsWith('epubcfi')) return errorStatus('Could not read your place in the book')
@@ -467,7 +471,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
       title: book.title,
       cfi,
       progress: (place.ebookProgress || 0) * 100,
-      lastUpdate: place.lastUpdate || 0 // when that place was saved: the core keeps its own place when it is newer
+      lastUpdate: place.lastUpdate || 0, // when that place was saved: the core keeps its own place when it is newer
+      serverKnown
     })
     return loadingStatus(book.title, KIND.EPUB, Math.round((await native.tts.state()).rate * 100))
   }

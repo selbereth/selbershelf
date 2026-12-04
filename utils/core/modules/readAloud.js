@@ -106,6 +106,7 @@ import { COLLECTIONS, localMediaProgressId } from './dbRules'
 import { writeReadingPosition, SNAPSHOT_MS, PROGRESS_MS } from './ttsProgress'
 import { importOldData, markCoreOwned, markerKey, parseOld } from './readAloudImport'
 import { HISTORY_SENTENCES } from './ttsSentences'
+import { isFurther } from './serverPlace'
 
 export const SAVE_MS = SNAPSHOT_MS // the session record (ttsSession.js PERSIST_INTERVAL)
 export const POSITION_MS = PROGRESS_MS // the position (ttsSession.js SAVE_PROGRESS_INTERVAL)
@@ -203,7 +204,7 @@ const sameBook = (r, req) => (!!req.localLibraryItemId && r.localLibraryItemId =
  * @param deps.tts the sleep timer (tts.js): {sentenceDone(nextSpine), resetChapter()}; both fire and forget (no await: the two queues
  *   wait for each other otherwise)
  */
-export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h), tts = null, emitToUi = () => {} } = {}) {
+export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.now(), log = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (h) => clearTimeout(h), tts = null, emitToUi = () => {}, serverPlace = null } = {}) {
   let gate = Promise.resolve(false) // the switch, read once by start()
   let legacyOn = false // start() read it: the device had the core on before the switch went (an upgrade, see start)
   let chapterPause = null // a chapter sleep armed while there is no session: the next session starts with it
@@ -320,6 +321,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!s || !s.cfi || !s.keepProgress) return
     s.positionDirty = false
     lastPositionAt = at
+    if (serverPlace && s.serverLibraryItemId) await serverPlace.noteReached(s.serverLibraryItemId, s.cfi).catch((e) => log('readAloud: ' + (e && e.message)))
     await writeReadingPosition(
       { db, progress, log },
       {
@@ -379,7 +381,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!S || !S.keepProgress || !cfi) return
     const itemId = S.serverLibraryItemId || S.localLibraryItemId
     if (!itemId) return
-    const progress = S.handle ? S.handle.percentOf(cfi) : null
+    await recordHistory(itemId, name, cfi, S.handle ? S.handle.percentOf(cfi) : null, at)
+  }
+  /** One mark in a book's history (the same rule for a session and for a place held with no session running) */
+  async function recordHistory(itemId, name, cfi, progress, at) {
     await db.serial(async () => {
       const row = (await db.store.get(COLLECTIONS.ebookHistory, itemId)) || { id: itemId, events: [] }
       row.events = appendHistory(row.events, { name, cfi, progress, now: at })
@@ -780,6 +785,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     S.pauseSpine = chapterPause
     chapterPause = null
     setChapters()
+    // A start that did not get the server's place holds it before anything is saved (serverPlace.js): no place is sent until it is known
+    if (req.serverPlaceKnown === false && serverPlace && S.serverLibraryItemId && S.keepProgress) await holdServerPlace(S)
     try {
       await restartNative({ cfi: S.cfi, spine: S.spine })
     } catch (e) {
@@ -789,6 +796,111 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     await addHistory(EVENT.START, S.cfi, now())
     await saveNow(now())
     return stateOf()
+  }
+
+  /** Holds the server's place of this session's book, and asks the server for it (the answer comes through decideHold) */
+  async function holdServerPlace(s) {
+    await serverPlace.hold({ libraryItemId: s.serverLibraryItemId, localLibraryItemId: s.localLibraryItemId, serverConnectionConfigId: s.serverConnectionConfigId, reached: s.cfi })
+    serverPlace.ask(s.serverLibraryItemId).catch((e) => log('readAloud: ' + (e && e.message)))
+  }
+
+  /**
+   * The server answered for a held place (serverPlace.js calls this, through the run queue). Returns true when the hold is decided
+   * and released. No answer: the hold stands. No place (or the book finished): carry on and send the device's place as usual.
+   * A further place: stop speaking, keep the device's place in the history, move to the server's place and stay paused there.
+   * A place that is not further: carry on. With no session of the book running, the device's place is the one it stopped at.
+   */
+  async function decideHold(hold, answer) {
+    if (!answer.answered) return false
+    if (answer.isFinished) log('readAloud: the server says the book is finished: its place is not moved to')
+    const serverCfi = answer.cfi && !answer.isFinished ? answer.cfi : null
+    if (S && S.serverLibraryItemId === hold.libraryItemId) {
+      if (!serverCfi) return releaseAndPush(hold.libraryItemId, S)
+      const handle = await ownHandle()
+      if (!handle) return false // the book cannot be opened now: the hold stands, asked again later
+      if (!isFurther(handle, serverCfi, S.cfi)) return releaseAndPush(hold.libraryItemId, S)
+      await moveToServerPlace(serverCfi, handle)
+      await serverPlace.release(hold.libraryItemId)
+      return true
+    }
+    // No session of this book is running: the device's place is the one it stopped at (kept with the hold)
+    if (!serverCfi) return serverPlace.release(hold.libraryItemId).then(() => true)
+    let handle = null
+    try {
+      handle = await ebook.open({ localLibraryItemId: hold.localLibraryItemId, libraryItemId: hold.libraryItemId, serverConnectionConfigId: hold.serverConnectionConfigId }, {})
+    } catch (e) {
+      log('readAloud: the held book cannot be opened: ' + (e && e.message))
+      return false
+    }
+    try {
+      if (isFurther(handle, serverCfi, hold.reached)) {
+        if (hold.reached) await recordHistory(hold.libraryItemId || hold.localLibraryItemId, EVENT.STOP, hold.reached, handle.percentOf(hold.reached), now())
+        if (hold.localLibraryItemId) {
+          await writeReadingPosition({ db, progress, log }, { localLibraryItemId: hold.localLibraryItemId, ebookLocation: serverCfi, ebookFraction: handle.percentOf(serverCfi), at: now() })
+        }
+        emitToUi('readAloudNotice', { message: 'Read aloud moved to where you read on the server' })
+      }
+    } finally {
+      try {
+        handle.close()
+      } catch (e) {
+        log('readAloud: close: ' + (e && e.message))
+      }
+    }
+    await serverPlace.release(hold.libraryItemId)
+    return true
+  }
+
+  /** The session's book, open (opened when a restored session has not opened it yet); null when it cannot be opened now */
+  async function ownHandle() {
+    try {
+      await ensureHandle()
+      return S.handle
+    } catch (e) {
+      log('readAloud: the held book cannot be opened now: ' + (e && e.message))
+      return null
+    }
+  }
+
+  /** Released first (the place may now be sent), then the device's place is sent at once (carry on as usual) */
+  async function releaseAndPush(libraryItemId, s) {
+    await serverPlace.release(libraryItemId)
+    if (s.cfi && s.keepProgress) await savePosition(now())
+    return true
+  }
+
+  /**
+   * The server's place is further: the device's place is kept in the history, native stops, and the session moves to the server's
+   * place, paused (a play restarts native there). Only the device is written; the server already has this place.
+   */
+  async function moveToServerPlace(serverCfi, handle) {
+    const reached = S.cfi
+    if (reached && S.keepProgress) await addHistory(EVENT.STOP, reached, now())
+    if (S.started) {
+      try {
+        await native('stop', {})
+      } catch (e) {
+        if (!isGone(e)) log('readAloud: stop before the move failed: ' + (e && e.message))
+      }
+    }
+    markGone({ keepHandle: true })
+    S.playing = false
+    S.focusPaused = false
+    S.cfi = serverCfi
+    S.spine = handle.spineOf(serverCfi)
+    S.sentenceId = null
+    S.preview = null
+    movedTo(serverCfi, S.spine, false)
+    updateChapter(S.spine)
+    S.updatedAt = now()
+    S.dirty = true
+    S.positionDirty = false
+    await writeRecord()
+    if (S.localLibraryItemId && S.keepProgress) {
+      await writeReadingPosition({ db, progress, log }, { localLibraryItemId: S.localLibraryItemId, ebookLocation: serverCfi, ebookFraction: S.fraction, at: now() })
+    }
+    S.dirty = false
+    emitToUi('readAloudNotice', { message: 'Read aloud moved to where you read on the server' })
   }
 
   /** A restored session opens its book when a command needs it (the chapters, the locations, the place) */
@@ -852,6 +964,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       log('readAloud: stop failed: ' + (e && e.message))
     }
     await saveNow(now()).catch(() => {})
+    if (serverPlace && S.serverLibraryItemId) await serverPlace.noteReached(S.serverLibraryItemId, S.cfi).catch(() => {})
     await forget()
     return stateOf()
   }
@@ -1807,6 +1920,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'rate', (d) => run(() => onNativeRate(d || {})).catch(() => {}))
     bridge.on('readAloud', 'word', (d) => runQuiet(() => onWord(d || {})).catch(() => {}))
     if (db.onSignOut) db.onSignOut(() => run(signOutRule).catch(() => {}))
+    if (serverPlace) serverPlace.onDecide((hold, answer) => run(() => decideHold(hold, answer)).then((r) => r === true))
     // An upgrade from the switch: the core's data is the newest, so the old values are marked done without being read (markCoreOwned)
     restored = runImport(() => gate.then(() => (legacyOn ? markCoreOwned({ db, now: now() }) : importNative())))
       .catch((e) => log('readAloud: import of the old data failed: ' + (e && e.message)))

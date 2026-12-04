@@ -207,7 +207,7 @@ test('start: one format starts at once; two formats answer with the choice; the 
   sent.length = 0
   await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
   const start = calls.find((c) => c[0] === 'tts.startNew')
-  assert.deepStrictEqual(start[1], { libraryItemId: 'b', localLibraryItemId: null, title: 'Book B\nwith a very long title that does not fit the watch', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 0 })
+  assert.deepStrictEqual(start[1], { libraryItemId: 'b', localLibraryItemId: null, title: 'Book B\nwith a very long title that does not fit the watch', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 0, serverKnown: true })
   assert.deepStrictEqual(sent.map((m) => m.State), [STATE.LOADING, STATE.PLAYING])
 })
 
