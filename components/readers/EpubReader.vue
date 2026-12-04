@@ -14,6 +14,8 @@
 import ePub from 'epubjs'
 import ttsSession, { ebookMeta, usesCore } from '@/utils/tts/readAloudSession'
 import { saveEbookProgress } from '@/utils/ebookProgress'
+import { newerPlace } from '@/utils/core/modules/ebookPlace'
+import { callCore } from '@/plugins/capacitor/AbsCore'
 import { addHistoryEvent, loadHistory, EVENT } from '@/utils/ebookHistory'
 
 /** The status bar and navigation bar showing or hiding changes the window height by less than this */
@@ -23,6 +25,10 @@ const PAGE_TURN_SETTLE_MS = 350
 // A position is only saved once the reader has stayed on it this long. While epub.js lays out the chapters around the one shown
 // it reports pages of the neighbouring chapters for a moment (a jump of 4 chapters was seen), and those must not become the saved position.
 const SAVE_LOCATION_SETTLE_MS = 1500
+// Only a page the user turned is saved: a touch, key or wheel up to this long before the book moved. Opening, rendering and resizing
+// move the page too, and that is not the user's place (saving it would write over a newer place saved elsewhere)
+const USER_TURN_WINDOW_MS = 2000
+const USER_INPUT_EVENTS = ['pointerup', 'keyup', 'wheel']
 const MAX_SETTLE_TRIES = 3 // snapping to a page the book cannot reach
 
 /** The first 4 bytes of a font file the browser can decode: TrueType, OpenType (CFF), TrueType collection, WOFF, WOFF2 */
@@ -93,6 +99,8 @@ export default {
       /** The position waiting to be saved (see SAVE_LOCATION_SETTLE_MS) */
       saveLocationTimer: null,
       pendingLocation: null,
+      /** When the user last touched, pressed a key or scrolled the reader (see USER_TURN_WINDOW_MS) */
+      userInputAt: 0,
       /**
        * The book was opened without a saved position (none yet, or the progress had not loaded): the page it opens at is the start
        * of the book, not where the listener is, so it is not saved until they move (or the saved position arrives and takes them there)
@@ -455,21 +463,25 @@ export default {
       }
     },
     goToChapter(href) {
+      this.noteUserInput()
       this.markHistory(EVENT.JUMP)
       return this.rendition?.display(href)
     },
     /** Back (or forward) to a place in the history */
     goToHistory(cfi) {
       if (!this.rendition || !cfi) return
+      this.noteUserInput()
       this.markHistory(EVENT.JUMP)
       return this.rendition.display(cfi)
     },
     prev() {
+      this.noteUserInput()
       if (this.rendition) {
         this.rendition.prev()
       }
     },
     next() {
+      this.noteUserInput()
       if (this.rendition) {
         this.rendition.next()
       }
@@ -481,7 +493,26 @@ export default {
      */
     async updateProgress(payload) {
       if (!this.keepProgress) return
+      // The core saves the user's page turn: the device copy and the server, with the time of the turn (utils/core/modules/ebookPlace.js)
+      if (usesCore()) {
+        return callCore('ebook.pageTurn', { localLibraryItemId: this.localLibraryItemId, serverLibraryItemId: this.serverLibraryItemId, ebookLocation: payload.ebookLocation, ebookProgress: payload.ebookProgress }).catch((error) => console.error('[EpubReader] page turn not saved', error))
+      }
       await saveEbookProgress(this, { localLibraryItemId: this.localLibraryItemId, serverLibraryItemId: this.serverLibraryItemId }, payload)
+    },
+    /** The place the book opens at: the newer of the device's copy and the server's (the core decides; the browser has no core) */
+    async openPlace() {
+      const server = this.serverItemProgress?.ebookLocation ? { ebookLocation: this.serverItemProgress.ebookLocation, ebookProgress: this.serverItemProgress.ebookProgress, lastUpdate: this.serverItemProgress.lastUpdate } : null
+      if (usesCore()) {
+        return callCore('ebook.openPlace', { localLibraryItemId: this.localLibraryItemId, server }).catch((error) => {
+          console.error('[EpubReader] could not choose the place to open at', error)
+          return null
+        })
+      }
+      return newerPlace(this.localItemProgress, server)
+    },
+    /** A touch, key or wheel: the user is moving the book (see USER_TURN_WINDOW_MS) */
+    noteUserInput() {
+      this.userInputAt = Date.now()
     },
     getAllEbookLocationData() {
       const locations = []
@@ -594,6 +625,10 @@ export default {
       // A page shown because the book was laid out again at another size is not where the reader was: laying out
       // again from it would move on from there every time the window changed size and came back
       if (Date.now() > this.relayoutUntil) this.readingCfi = location.start.cfi
+      if (Date.now() - this.userInputAt > USER_TURN_WINDOW_MS) {
+        console.log(`[EpubReader] moved by the book, not by the reader, not saved ${location.start.cfi}`)
+        return
+      }
 
       if (this.currentLocationCfi === location.start.cfi && !this.pendingLocation) {
         console.log(`[EpubReader] location already saved`, location.start.cfi)
@@ -677,12 +712,13 @@ export default {
         flow: 'paginated'
       })
 
-      reader.book.ready.then(() => {
+      reader.book.ready.then(async () => {
         console.log('%c [EpubReader] Book ready', 'color:cyan;')
 
         let displayCfi = reader.book.locations.start
-        if (this.savedEbookLocation && reader.book.spine.get(this.savedEbookLocation)) {
-          displayCfi = this.savedEbookLocation
+        const openCfi = this.keepProgress ? (await this.openPlace())?.ebookLocation : null
+        if (openCfi && reader.book.spine.get(openCfi)) {
+          displayCfi = openCfi
         } else if (this.keepProgress) {
           // No saved position: opening at the start of the book must not overwrite one that has not loaded yet
           this.holdStartSave = true
@@ -726,6 +762,7 @@ export default {
           this.$emit('touchstart', event)
         })
         reader.rendition.on('touchend', (event) => {
+          this.noteUserInput()
           this.$emit('touchend', event)
         })
 
@@ -1025,6 +1062,7 @@ export default {
     }
     window.addEventListener('resize', this.screenOrientationChange)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
+    for (const name of USER_INPUT_EVENTS) window.addEventListener(name, this.noteUserInput, { passive: true })
   },
   beforeDestroy() {
     clearTimeout(this.resizeTimer)
@@ -1045,6 +1083,7 @@ export default {
     }
     window.removeEventListener('resize', this.screenOrientationChange)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    for (const name of USER_INPUT_EVENTS) window.removeEventListener(name, this.noteUserInput)
   }
 }
 </script>
