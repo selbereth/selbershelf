@@ -29,6 +29,7 @@ import com.audiobookshelf.app.plugins.AbsLogger
 import com.audiobookshelf.app.plugins.AbsDebugLog
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebChromeClient
+import com.audiobookshelf.app.debug.ConsoleForwarder
 import com.audiobookshelf.app.debug.DebugLog
 import android.webkit.ConsoleMessage
 import com.getcapacitor.WebViewListener
@@ -120,12 +121,13 @@ class MainActivity : BridgeActivity() {
       }
     })
 
-    // The console of this web view reaches the debug logs in release builds too. Capacitor drops it there (its loggingBehavior
-    // defaults to debug), so the console is forwarded here. In debug builds DebugLog.console does nothing (logcat has it).
+    // The console of this web view goes to logcat and, in release builds, to the debug logs. Capacitor's own handler would write it
+    // on this (main) thread, with redaction, for every message: a burst of read-aloud events blocked the input (ANR). ConsoleForwarder
+    // does the same work on a background thread, redacted and bounded.
     bridge.webView.webChromeClient = object : BridgeWebChromeClient(bridge) {
       override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-        DebugLog.console(m.message() ?: "", m.sourceId() ?: "", m.lineNumber())
-        return super.onConsoleMessage(m)
+        ConsoleForwarder.forward(m)
+        return true
       }
     }
   }

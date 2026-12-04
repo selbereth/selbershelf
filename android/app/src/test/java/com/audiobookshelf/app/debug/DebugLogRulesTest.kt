@@ -88,6 +88,16 @@ class DebugLogRulesTest {
     assertEquals("I T: m", DebugLogRules.bodyKey("10-10 12:00:01.500  1234  99 I T: m"))
   }
 
+  // ---- Bounded lines ----------------------------------------------------------------------------------------------
+
+  @Test fun aLineIsBoundedAfterRedaction() {
+    val short = "10-10 12:00:00.000  1 1 I Capacitor/Console: [core] ping"
+    assertEquals(short, DebugLogRules.bounded(short))
+    val long = DebugLogRules.bounded("x".repeat(DebugLogRules.MAX_LINE_CHARS + 500))
+    assertEquals(DebugLogRules.MAX_LINE_CHARS + " ... (500 more chars)".length, long.length)
+    assertTrue(long.endsWith("(500 more chars)"))
+  }
+
   // ---- File names and day arithmetic --------------------------------------------------------------------------------
 
   @Test fun dailyNameAndParsing() {

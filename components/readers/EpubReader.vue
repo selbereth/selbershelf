@@ -20,6 +20,7 @@ import { addHistoryEvent, loadHistory, EVENT } from '@/utils/ebookHistory'
 const SYSTEM_BAR_CHANGE = 120
 const MAX_PAGES_FROM_AUDIO = 1 // while read aloud runs, the reader may be this many pages from the sentence being read; further is pulled back
 const PAGE_TURN_SETTLE_MS = 350
+const TTS_RETURN_REPEAT_MS = 10000 // the same sentence is turned to once within this (see returnToTtsPage)
 // A position is only saved once the reader has stayed on it this long. While epub.js lays out the chapters around the one shown
 // it reports pages of the neighbouring chapters for a moment (a jump of 4 chapters was seen), and those must not become the saved position.
 const SAVE_LOCATION_SETTLE_MS = 1500
@@ -383,9 +384,15 @@ export default {
     },
     /** The reader is more than a page from the audio: bring them back to the page it is on */
     returnToTtsPage(cfi) {
+      // The same sentence again within a few seconds: the reader cannot show it (for example the end of the book), so each turn
+      // would relocate the reader back to here and turn again, with a log line and a toast each time. Turn once.
+      const now = Date.now()
+      if (this.ttsReturnedCfi === cfi && now - this.ttsReturnedAt < TTS_RETURN_REPEAT_MS) return
+      this.ttsReturnedCfi = cfi
+      this.ttsReturnedAt = now
       console.log('[EpubReader] more than a page from the audio, returning to', cfi)
       this.ttsFollowAlong = true
-      this.ttsIgnoreRelocatedUntil = Date.now() + 1500
+      this.ttsIgnoreRelocatedUntil = now + 1500
       this.displayForTts(cfi)
       this.$toast.info(this.$strings.MessageTtsBackToPage)
     },
