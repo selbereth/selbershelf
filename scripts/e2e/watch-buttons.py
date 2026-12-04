@@ -11,7 +11,10 @@ up (12) and down (13), and the status reply (0, hello), for read-aloud (EPUB) an
 and the swipe rerun: read-aloud, paused, swiped away, reopened, play.
 
   python3 scripts/e2e/watch-buttons.py --setup --epub EPUB --audio M4A      # switches, imports (debug receivers), force-stop
-  python3 scripts/e2e/watch-buttons.py --out DIR [--scenarios audio:a,epub:b] [--swipe-rerun]
+  python3 scripts/e2e/watch-buttons.py --out DIR [--scenarios audio:a,epub:b] [--swipe-rerun] [--paragraphs] [--last-used]
+
+The last-used checks (--last-used, --scenarios "" to run only them): audiobook and read-aloud in both orders; the watch's status
+shows the book used last, and play/pause acts on it, in playing, paused, UI opened and closed, swiped away and force-stopped.
 
 The watch's messages are the debug PebbleDebugReceiver (command N); each reply is the phone's answer that the shared logic would
 send to the watch (logcat, PebbleListenerService "Not connected to the Pebble app"). Saved places are read with CoreDebug readBack.
@@ -41,6 +44,7 @@ BOOK = {"audio": "local-watch-audio", "epub": "local-watch-epub"}
 TITLE = {"audio": "WatchAudio", "epub": "WatchEpub"}
 AUDIO_CHAPTERS = "Chapter_One|0|90;Chapter_Two|90|180;Chapter_Three|180|270"
 STATE = {0: "NOTHING", 1: "PAUSED", 2: "PLAYING", 3: "LOADING", 4: "ERROR"}
+PAUSED_STATE, PLAYING_STATE = 1, 2
 CMD_HELLO, CMD_PLAY, CMD_BROWSE, CMD_START = 0, 1, 8, 9
 CMD_CH_NEXT, CMD_CH_PREV, CMD_BOOST_UP, CMD_BOOST_DOWN = 10, 11, 12, 13
 CMD_SPEED_UP, CMD_SPEED_DOWN = 6, 7
@@ -574,6 +578,66 @@ def run_paragraphs(report):
     report.check(name, "no 'command failed' / 'watch failed' / crash in logcat", "none", "; ".join(bad[:3]) if bad else "none", not bad)
 
 
+LAST_USED_ORDERS = [("audio", "epub"), ("epub", "audio")]  # the book started second is the one used last
+
+
+def last_used_check(report, name, w, book, step, want):
+    """The watch's status shows the book used last, in the wanted state"""
+    st = w.status()
+    good = bool(st) and st.get(2) == TITLE[book] and st.get(9) == (KIND_EPUB if book == "epub" else KIND_AUDIO) and st.get(1) == want
+    report.check(name, f"{step}: status shows {book}", f"{TITLE[book]} {STATE[want]}", decode(st) if st else "no reply", good)
+
+
+def buttons_check(report, name, w, book, step, before):
+    """Play/pause (1) from the watch acts on the book shown: the state flips and the title stays the same"""
+    want = PAUSED_STATE if before == PLAYING_STATE else PLAYING_STATE
+    replies = [a for a in w.send(CMD_PLAY, wait=3) if 1 in a]
+    after = replies[-1] if replies else None
+    good = bool(after) and after.get(1) == want and after.get(2) == TITLE[book]
+    report.check(name, f"{step}: play/pause (1) acts on {book}", f"{TITLE[book]} {STATE[want]}", decode(after) if after else "no reply", good)
+
+
+def run_last_used(report, order):
+    """Audiobook and read-aloud in both orders: the first is played and paused from the watch, the second is started (so it
+    was used last). Then the status and the play/pause button are checked in each app state."""
+    first, second = order
+    name = f"last-{first}-then-{second}"
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    sh("logcat -c")
+    w = Watch()
+    status, note = start_book(w, first)
+    report.check(name, f"start {first} from the watch", "PLAYING", f"{note}: {decode(status) if status else 'no reply'}",
+                 bool(status) and status.get(1) == PLAYING_STATE)
+    if not status:
+        return
+    time.sleep(4)
+    buttons_check(report, name, w, first, f"{first} paused from the watch", PLAYING_STATE)
+    status, note = start_book(w, second)
+    report.check(name, f"start {second} from the watch (used last)", "PLAYING", f"{note}: {decode(status) if status else 'no reply'}",
+                 bool(status) and status.get(1) == PLAYING_STATE and status.get(2) == TITLE[second])
+    if not status:
+        return
+    time.sleep(4)
+    last_used_check(report, name, w, second, "playing, UI closed", PLAYING_STATE)
+    buttons_check(report, name, w, second, "playing, UI closed", PLAYING_STATE)
+    last_used_check(report, name, w, second, "paused from the watch", PAUSED_STATE)
+    sh(f"am start -n {MAIN}")
+    time.sleep(6)
+    sh("input keyevent 3")
+    time.sleep(2)
+    last_used_check(report, name, w, second, "paused, UI opened then sent home", PAUSED_STATE)
+    buttons_check(report, name, w, second, "paused, UI closed", PAUSED_STATE)
+    swipe_away(report, name)
+    last_used_check(report, name, w, second, "playing, swiped away", PLAYING_STATE)
+    buttons_check(report, name, w, second, "playing, swiped away", PLAYING_STATE)
+    last_used_check(report, name, w, second, "paused, swiped away", PAUSED_STATE)
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    last_used_check(report, name, w, second, "paused, force-stopped", PAUSED_STATE)
+    buttons_check(report, name, w, second, "paused, force-stopped", PAUSED_STATE)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--paragraphs", action="store_true", help="the read-aloud paragraph and chapter checks (EPUB, one run)")
@@ -583,6 +647,7 @@ def main():
     parser.add_argument("--out", help="output directory")
     parser.add_argument("--scenarios", default="audio:a,audio:b,audio:c,audio:d,epub:a,epub:b,epub:c,epub:d")
     parser.add_argument("--swipe-rerun", action="store_true")
+    parser.add_argument("--last-used", action="store_true", help="the last-used checks: audiobook and read-aloud in both orders, per app state")
     args = parser.parse_args()
     guard()
     if args.setup:
@@ -608,6 +673,13 @@ def main():
             run_swipe_rerun(report)
         except Exception as error:
             report.check("rerun-epub-swipe", "scenario ran to the end", "no exception", repr(error)[:200], False)
+    if args.last_used:
+        for order in LAST_USED_ORDERS:
+            try:
+                run_last_used(report, order)
+            except Exception as error:
+                report.check(f"last-{order[0]}-then-{order[1]}", "scenario ran to the end", "no exception", repr(error)[:200], False)
+            report.save()
     if args.paragraphs:
         try:
             run_paragraphs(report)
