@@ -20,6 +20,7 @@ import org.json.JSONObject
  * command: 0 hello (status), 1 play or pause, 2 skip ahead, 3 skip back, 4 volume up, 5 volume down, 6 speed up, 7 speed down,
  * 8 browse (--ei level, --ei shelf, --ei item), 9 start a book (--ei shelf, --ei item, --ei format; 255 = ask),
  * 10 next chapter, 11 previous chapter, 12 volume boost up, 13 volume boost down.
+ * --ei count (skip 2 and 3 only): the number of presses one message stands for, as the watch sends it (key 22).
  * Key numbers are in utils/pebble/protocol.js. Starting from adb is not subject to the limits Android puts on starting a media
  * service from the background, so this does not show whether that works when the watch asks.
  */
@@ -35,6 +36,7 @@ class PebbleDebugReceiver : BroadcastReceiver() {
         if (intent.hasExtra("shelf")) message.put("17", intent.getIntExtra("shelf", 0))
         if (intent.hasExtra("item")) message.put("18", intent.getIntExtra("item", 0))
         if (intent.hasExtra("format")) message.put("19", intent.getIntExtra("format", 255))
+        if (intent.hasExtra("count")) message.put("22", intent.getIntExtra("count", 1))
         PebbleHost.call(app, "handle", JSONArray().put(message))
         Log.i("PebbleDebug", "handled $message")
       } catch (e: Exception) {

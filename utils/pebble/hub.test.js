@@ -554,6 +554,50 @@ test('a list page repeated with the same Seq is not answered twice; a command wi
   assert.strictEqual(calls.slice(before).filter((c) => c[0] === 'audio.jump').length, 2)
 })
 
+// Fast taps: the watch counts the presses it could not send one by one and sends the count (key 22, `Count`)
+const COUNT_KEY = KEY.Count.id
+test('fast taps: a counted skip the watch sends again with the same Seq moves once, with its count', async () => {
+  const { native, calls, state } = fakeNative()
+  state.audio.playing = false
+  const hub = createHub(native)
+  const counted = { [COUNT_KEY]: 6, [KEY.Seq.id]: 9 }
+  await hub.handle(cmd(CMD.SKIP_BACK, counted))
+  await hub.handle(cmd(CMD.SKIP_BACK, counted)) // the retry after the phone already took it
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'audio.jump'), [['audio.jump', false, 6]])
+  await hub.handle(cmd(CMD.SKIP_BACK, { [COUNT_KEY]: 2, [KEY.Seq.id]: 10 })) // the next message, a new Seq
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'audio.jump').length, 2)
+})
+
+test('fast taps (audiobook): a count moves that many steps back, playing and paused, and forward the same way', async () => {
+  for (const playing of [true, false]) {
+    const { native, calls, state } = fakeNative()
+    state.audio.playing = playing
+    await createHub(native).handle(cmd(CMD.SKIP_BACK, { [COUNT_KEY]: 6 }))
+    assert.deepStrictEqual(calls.filter((c) => c[0] === 'audio.jump'), [['audio.jump', false, 6]], 'back, playing=' + playing)
+  }
+  const { native, calls } = fakeNative()
+  await createHub(native).handle(cmd(CMD.SKIP_FORWARD, { [COUNT_KEY]: 3 }))
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'audio.jump'), [['audio.jump', true, 3]])
+})
+
+test('fast taps (read aloud): a count is one skip of that many paragraphs, playing and paused', async () => {
+  for (const playing of [true, false]) {
+    const { native, calls, state } = fakeNative()
+    state.audio.playing = false // the audiobook is paused: the read-aloud is what the watch steers
+    state.tts = { live: true, playing, rate: 1, snapshot: { title: 'Epub', chapter: 'c', chapterNumber: 2, chapterCount: 9, progress: 12, updatedAt: 1e12, chapterStart: 10, chapterEnd: 20, session: '{}' } }
+    await createHub(native).handle(cmd(CMD.SKIP_BACK, { [COUNT_KEY]: 6 }))
+    assert.deepStrictEqual(calls.filter((c) => c[0] === 'tts.skip'), [['tts.skip', false, 6]], 'read aloud, playing=' + playing)
+    assert.ok(!calls.find((c) => c[0] === 'audio.jump'))
+  }
+})
+
+test('six messages that arrive at once each move one step (the hub does not drop any)', async () => {
+  const { native, calls } = fakeNative()
+  const hub = createHub(native)
+  await Promise.all([1, 2, 3, 4, 5, 6].map(() => hub.handle(cmd(CMD.SKIP_BACK))))
+  assert.strictEqual(calls.filter((c) => c[0] === 'audio.jump').length, 6)
+})
+
 let failed = 0
 ;(async () => {
 for (const [name, fn] of tests) {

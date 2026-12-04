@@ -286,6 +286,21 @@ const tests = {
     assert.ok(!has('player.jump'))
   },
 
+  'fast taps: a count reaches the player as one jump of that many steps (back is negative)': async () => {
+    const { mod, has, w } = world({ state: { live: true, loaded: true, positionSec: 42, session: { displayTitle: 'Book', duration: 100, chapters: [] } } })
+    await mod.native.audio.jump(false, 6)
+    assert.ok(has('player.jump'), w.calls.join(' | '))
+    assert.ok(w.calls.includes('player.jump {"forward":false,"count":6}'), w.calls.join(' | '))
+  },
+
+  'fast taps, read aloud: a count reaches the session as one paragraph skip of that many': async () => {
+    const ra = fakeReadAloud({ state: { active: true, restored: false, playing: false, rate: 1, title: 'A', chapters: [], currentChapterIndex: -1 } })
+    const { mod } = world({ readAloud: ra })
+    await mod.native.tts.skip(false, 6)
+    await mod.native.tts.skip(true, 3)
+    assert.deepEqual(ra.skips, [[ 'paragraph', -6 ], [ 'paragraph', 3 ]])
+  },
+
   'a downloaded book takes the newer server progress before it is loaded': async () => {
     const { mod, w, logs } = linked({ requests: { '/api/me/progress/li1': serverAt(500) } })
     const r = await mod.native.audio.start({ localLibraryItemId: 'd1' })

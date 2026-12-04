@@ -29,7 +29,8 @@ export const KEY = {
   ArgItem: { id: 18, type: 'u8' },
   ArgFormat: { id: 19, type: 'u8' },
   Boost: { id: 20, type: 'u8' }, // the volume boost in dB (0 = off)
-  Seq: { id: 21, type: 'u16' } // watch to phone: the command's sequence id; a command seen again with the same id is not done again
+  Seq: { id: 21, type: 'u16' }, // watch to phone: the command's sequence id; a command seen again with the same id is not done again
+  Count: { id: 22, type: 'u8' } // watch to phone: how many skip presses this message stands for (fast taps are counted, not dropped; default 1)
 }
 
 export const CMD = {

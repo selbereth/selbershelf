@@ -88,7 +88,7 @@ object PlayerConnector : Connector {
           "playPause" -> s?.playPause()
           "pauseService" -> s?.pause()
           "playService" -> s?.play()
-          "jump" -> if (args.optBoolean("forward")) s?.jumpForward() else s?.jumpBackward()
+          "jump" -> if (args.optBoolean("forward")) s?.jumpForward(args.optInt("count", 1)) else s?.jumpBackward(args.optInt("count", 1))
           "setSpeed" -> s?.setPlaybackSpeed(args.getDouble("speed").toFloat())
           // Phase 9 (item 5): the core's browse tree (root, Libraries, Recent); native keeps it and builds the MediaItems from it
           "setBrowseTree" -> browseTree = args.getJSONObject("tree")

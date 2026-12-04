@@ -11,7 +11,7 @@
  *                               `lastUpdatedAt`: when the audiobook was last used (ms, the device clock: the same clock as tts.snapshot.updatedAt)
  *   audio.playPause()        -> { loading?, title?, error? }   toggles; with nothing healthy loaded it loads the book played last
  *   audio.pause()
- *   audio.jump(forward)      the app's own skip amounts
+ *   audio.jump(forward, count)  the app's own skip amount, `count` times (one seek, back or forward)
  *   audio.seek(seconds)      to this time in the book (chapter skips are worked out here, from `session.chapters`)
  *   audio.setSpeed(speed)    the one place the audiobook speed changes: saves it and tells the app's screen
  *   audio.start({ libraryItemId, localLibraryItemId }) -> { loading?, error? }   from the download when there is one
@@ -20,7 +20,7 @@
  *                                 chapterStart, chapterEnd, session } | null }
  *   tts.playPause()          the running read-aloud service toggles
  *   tts.pause()
- *   tts.skip(forward)
+ *   tts.skip(forward, count) `count` paragraphs (one restart)
  *   tts.skipChapter(forward) the read-aloud session's own chapter skip (it alone knows where the EPUB's chapters are): running it
  *                            moves and saves the place; paused or restored it moves and saves the place without speaking
  *   tts.setRate(rate)        the one place the reading speed changes: saves it, applies it and tells the app's screen
@@ -239,12 +239,12 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
     return status()
   }
 
-  async function skip(forward) {
+  async function skip(forward, count = 1) {
     const { audio, tts, readAloud } = await pick()
     if (readAloud) {
-      if (tts.live) await applied(() => native.tts.skip(forward)) // not running: skipping has no meaning
+      if (tts.live) await applied(() => native.tts.skip(forward, count)) // not running: skipping has no meaning
     } else if (audio.session) {
-      await applied(() => native.audio.jump(forward))
+      await applied(() => native.audio.jump(forward, count))
     }
     return status()
   }
@@ -498,9 +498,9 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
       case CMD.PLAY_PAUSE:
         return { status: await playPause() }
       case CMD.SKIP_FORWARD:
-        return { status: await skip(true) }
+        return { status: await skip(true, args.count) }
       case CMD.SKIP_BACK:
-        return { status: await skip(false) }
+        return { status: await skip(false, args.count) }
       case CMD.BOOST_UP:
         return { status: await changeBoost(BOOST_STEP_DB) }
       case CMD.BOOST_DOWN:
@@ -560,7 +560,8 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
       level: message[KEY.ListLevel.id] ?? 0,
       shelf: message[KEY.ArgShelf.id] ?? 0,
       item: message[KEY.ArgItem.id] ?? 0,
-      format: message[KEY.ArgFormat.id] ?? FORMAT_ASK
+      format: message[KEY.ArgFormat.id] ?? FORMAT_ASK,
+      count: Math.min(255, Math.max(1, message[KEY.Count.id] ?? 1)) // skip presses this message stands for
     }
     try {
       await answer(await run(command, args))

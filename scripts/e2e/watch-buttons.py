@@ -480,6 +480,85 @@ def first_playing(w, command, wait):
     return playing[0] if playing else (replies[-1] if replies else None)
 
 
+FAST_TAPS = 6  # presses sent as one counted message, and as six single messages, to compare
+
+
+def place_of(answer):
+    """What the watch shows of the place: state, chapter, chapter number, position and chapter position"""
+    if not answer or 1 not in answer:
+        return None
+    return {"state": answer.get(1), "chapter": answer.get(3), "chNo": answer.get(6), "pos": answer.get(4), "chPos": answer.get(10)}
+
+
+def same_place(a, b, kind):
+    """The same place on the watch. Playing time moves the position, so the audiobook allows a few seconds (the pause that reads
+    it comes after); read-aloud is compared by chapter and chapter number while it plays"""
+    if not a or not b or a["chapter"] != b["chapter"] or a["chNo"] != b["chNo"]:
+        return False
+    if kind == "audio":
+        return abs((a["pos"] or 0) - (b["pos"] or 0)) <= 5
+    return True
+
+
+def last_status(answers):
+    """The last status in a window of answers (None when there was none)"""
+    replies = [a for a in answers if 1 in a]
+    return replies[-1] if replies else None
+
+
+def run_fast_taps(report, kind, state):
+    """N fast taps move N steps, in order: six back presses sent as one counted message (key 22, Count) land where six single
+    messages land, from the same place. A counted forward returns to the start. The reads are taken paused (exact); the playing
+    variant sends the same presses while it plays, then pauses and reads."""
+    name = f"fast-{kind}-{state}"
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    sh("logcat -c")
+    w = Watch()
+    status, note = start_book(w, kind)
+    if not status or status.get(1) != 2:
+        report.check(name, "start the book (watch browse, then start)", "PLAYING", note, False)
+        return
+    for _ in range(12):  # room on both sides: 12 single forward presses
+        w.send(CMD_SKIP_FORWARD, wait=0.8)
+    paused = pres(w, CMD_PLAY, 2.5)  # pause (command 1): the place is read paused
+    if not paused or paused.get(1) != 1:
+        report.check(name, "pause (command 1)", "PAUSED", decode(paused) if paused else "no reply", False)
+        return
+    # The reads are the phone's answers to the last press (a hello within 2 s of an answer is ignored by the phone)
+    start = place_of(paused)
+    # A: six single back presses, one message each (the reference). Playing: play, presses sent while it plays, then pause and read
+    if state == "playing":
+        pres(w, CMD_PLAY, 2.5)
+    for _ in range(FAST_TAPS):
+        last = w.send(CMD_SKIP_BACK, wait=1.0)
+    singles = place_of(last_status(last))
+    if state == "playing":
+        singles = place_of(pres(w, CMD_PLAY, 2.5))  # this pauses and reads the place
+    # back to the start with six single forward presses, paused
+    for _ in range(FAST_TAPS):
+        last = w.send(CMD_SKIP_FORWARD, wait=1.0)
+    back_to_start = place_of(last_status(last))
+    report.check(name, f"{FAST_TAPS} single forward presses return to the start place", str(start),
+                 str(back_to_start), same_place(back_to_start, start, kind))
+    # B: the same six back presses as ONE counted message, in the same state
+    if state == "playing":
+        pres(w, CMD_PLAY, 2.5)  # play
+    last = w.send(CMD_SKIP_BACK, wait=4.0, count=FAST_TAPS)
+    counted = place_of(last_status(last))
+    if state == "playing":
+        counted = place_of(pres(w, CMD_PLAY, 2.5))
+    report.check(name, f"one message with count {FAST_TAPS} moves the same as {FAST_TAPS} single presses", str(singles),
+                 str(counted), same_place(counted, singles, kind) and counted is not None and counted["state"] == 1)
+    # C: a counted forward returns to the start place (paused)
+    last = w.send(CMD_SKIP_FORWARD, wait=4.0, count=FAST_TAPS)
+    forward = place_of(last_status(last))
+    report.check(name, f"one forward message with count {FAST_TAPS} returns to the start place", str(start),
+                 str(forward), same_place(forward, start, kind))
+    bad = [line for line in adb("logcat", "-d", "-s", "PebbleListenerService:E", "CoreDebug:E").splitlines() if FAILURE_RX.search(line)]
+    report.check(name, "no 'command failed' / 'watch failed' / crash in logcat", "none", "; ".join(bad[:3]) if bad else "none", not bad)
+
+
 def run_paragraphs(report):
     """Read-aloud (EPUB) paragraph and chapter checks. Watch skip ahead (2) and back (3) are the paragraph skips, chapter next (10)
     and previous (11) the chapter skips. Paused skips move the place only; play then starts from the new place."""
@@ -743,6 +822,7 @@ def main():
     parser.add_argument("--scenarios", default="audio:a,audio:b,audio:c,audio:d,epub:a,epub:b,epub:c,epub:d")
     parser.add_argument("--swipe-rerun", action="store_true")
     parser.add_argument("--last-used", action="store_true", help="the last-used checks: audiobook and read-aloud in both orders, per app state")
+    parser.add_argument("--fast-taps", action="store_true", help="six fast back presses as one counted message equal six single ones, audiobook and read-aloud, playing and paused")
     parser.add_argument("--fresh", action="store_true", help="the never-read start from the watch: app closed, and app open then sent home")
     args = parser.parse_args()
     guard()
@@ -756,7 +836,7 @@ def main():
         sys.exit("--out is required")
     os.makedirs(args.out, exist_ok=True)
     report = Report(args.out)
-    if args.scenarios or args.swipe_rerun or args.last_used or args.paragraphs:
+    if args.scenarios or args.swipe_rerun or args.last_used or args.paragraphs or args.fast_taps:
         reset_epub_place(report, "epub-start")
     if args.scenarios:
         for item in args.scenarios.split(","):
@@ -785,6 +865,14 @@ def main():
             except Exception as error:
                 report.check(f"fresh-{state}", "scenario ran to the end", "no exception", repr(error)[:200], False)
             report.save()
+    if args.fast_taps:
+        for kind in ("audio", "epub"):
+            for state in ("paused", "playing"):
+                try:
+                    run_fast_taps(report, kind, state)
+                except Exception as error:
+                    report.check(f"fast-{kind}-{state}", "scenario ran to the end", "no exception", repr(error)[:200], False)
+                report.save()
     if args.paragraphs:
         try:
             run_paragraphs(report)
