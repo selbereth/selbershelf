@@ -42,6 +42,8 @@ import { BOOST_STEP_DB, CMD, FORMAT_ASK, KEY, KIND, LEVEL, LIST_PAGE_SIZE, MAX_B
 const CHAPTER_RESTART_SECONDS = 4
 const PROGRESS_STEP_SECONDS = 20 // the bar on the watch moves in steps of this size
 const HELLO_DEDUPE_MS = 2000
+/** The sequence ids of the watch's last commands: a command whose id is here again is a retry of one already done */
+const SEEN_SEQ_KEEP = 32
 const TTS_WAIT_SECONDS = 45
 /** A command's primitive (a skip, a speed) is applied before the reply is built, for at most this long: a slower one is answered with the state so far */
 export const APPLY_WAIT_MS = 4000
@@ -65,6 +67,7 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
   let refreshing = null // the load under way, shared by everyone who asks while it runs
   let starting = false // a start is under way: the player reports paused until it plays
   let lastSentAt = 0
+  const seenSeqs = [] // the last SEEN_SEQ_KEEP ids, oldest first
   let lastWatched = null
   let watcher = null
 
@@ -536,6 +539,18 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
   async function handle(message) {
     const command = message[KEY.Command.id]
     if (command === undefined) return
+    // The watch retries a command the phone refused (its app was not running yet) with the same Seq. A repeat of one already done
+    // is not done again: the phone sends its state once more, so the watch's screen is right; a list page is not sent again.
+    const seq = message[KEY.Seq.id]
+    if (seq !== undefined) {
+      if (seenSeqs.includes(seq)) {
+        log('repeated command ignored', command, seq)
+        if (command !== CMD.BROWSE) await sendStatus(await status())
+        return
+      }
+      seenSeqs.push(seq)
+      if (seenSeqs.length > SEEN_SEQ_KEEP) seenSeqs.shift()
+    }
     // The status was just sent when the watchapp opened: the watch's own hello needs no second copy (it would refuse it)
     if (command === CMD.HELLO) {
       if (now() - lastSentAt < HELLO_DEDUPE_MS) return

@@ -28,7 +28,8 @@ export const KEY = {
   ArgShelf: { id: 17, type: 'u8' }, // watch to phone
   ArgItem: { id: 18, type: 'u8' },
   ArgFormat: { id: 19, type: 'u8' },
-  Boost: { id: 20, type: 'u8' } // the volume boost in dB (0 = off)
+  Boost: { id: 20, type: 'u8' }, // the volume boost in dB (0 = off)
+  Seq: { id: 21, type: 'u16' } // watch to phone: the command's sequence id; a command seen again with the same id is not done again
 }
 
 export const CMD = {

@@ -526,6 +526,34 @@ test('a server change drops the old shelves: a failed load of the new server sho
   assert.strictEqual(sent[0].List, 'Server two shelf\nDownloaded')
 })
 
+test('a command the watch sends again with the same Seq is done once, and its state is sent again', async () => {
+  const { native, calls, state } = fakeNative()
+  state.audio.playing = true
+  const hub = createHub(native)
+  sent.length = 0
+  await hub.handle(cmd(CMD.PLAY_PAUSE, { [KEY.Seq.id]: 7 }))
+  await hub.handle(cmd(CMD.PLAY_PAUSE, { [KEY.Seq.id]: 7 })) // the retry after the phone already took it
+  const toggles = () => calls.filter((c) => c[0] === 'audio.pause' || c[0] === 'audio.playPause').length
+  assert.strictEqual(toggles(), 1)
+  assert.strictEqual(sent.length, 2) // the first answer, then the state for the repeat
+  await hub.handle(cmd(CMD.PLAY_PAUSE, { [KEY.Seq.id]: 8 })) // a new press is a new command
+  assert.strictEqual(toggles(), 2)
+})
+
+test('a list page repeated with the same Seq is not answered twice; a command without Seq is never dropped', async () => {
+  const { native, calls } = fakeNative()
+  const hub = createHub(native)
+  sent.length = 0
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0, [KEY.Seq.id]: 3 }))
+  const pages = sent.filter((m) => m.ListLevel !== undefined).length
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0, [KEY.Seq.id]: 3 }))
+  assert.strictEqual(sent.filter((m) => m.ListLevel !== undefined).length, pages)
+  const before = calls.length
+  await hub.handle(cmd(CMD.SKIP_FORWARD))
+  await hub.handle(cmd(CMD.SKIP_FORWARD))
+  assert.strictEqual(calls.slice(before).filter((c) => c[0] === 'audio.jump').length, 2)
+})
+
 let failed = 0
 ;(async () => {
 for (const [name, fn] of tests) {
