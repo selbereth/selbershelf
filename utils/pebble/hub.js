@@ -427,10 +427,30 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
       return (response.json.lastUpdate || 0) > (local.lastUpdate || 0) ? response.json : local
     }
     if (response.ok) return response.json || {}
-    // No place: the server's 404 (no progress yet), or no network (no place can be asked for: the core's own saved place of the book
-    // still wins, readAloud.startFresh). Any other failure (signed out, a server error) means the place is not known: reading from the
-    // start would be saved over the real one when it stops
-    return response.status === 404 || response.offline ? {} : { unknown: true }
+    // No place: the server's 404 (no progress yet) is a book never read, so from the start is right. No network: the server's place
+    // cannot be asked for, so only a place the device keeps is used (the core's own place wins over the start, see devicePlaceOf).
+    // Otherwise the start would be saved over the real place when it stops. Any other failure (signed out, a server error) means the
+    // place is not known either
+    if (response.status === 404) return {}
+    if (response.offline) return (await devicePlaceOf(book)) ? {} : { unknown: true }
+    return { unknown: true }
+  }
+
+  /**
+   * Whether the device keeps a place of this server book: its read-aloud session, the one the core saved last (the snapshot the
+   * core writes while it reads), is this book's and is kept (not a private session). Only that last session is visible here: a
+   * place of another book read earlier is not seen, and the start is refused instead (the safe side).
+   */
+  async function devicePlaceOf(book) {
+    const snapshot = (await native.tts.state()).snapshot
+    if (!snapshot || typeof snapshot.session !== 'string') return false
+    let session = null
+    try {
+      session = JSON.parse(snapshot.session)
+    } catch (e) {
+      return false
+    }
+    return !!session && session.keepProgress !== false && !!book.libraryItemId && session.serverLibraryItemId === book.libraryItemId
   }
 
   async function startEpub(book) {

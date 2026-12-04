@@ -8,9 +8,11 @@
  *   sentences(opts)       AsyncGenerator of sentences (ttsSentences.js options: startSpine, startCfi, ...)
  *   spineOf(cfi)          spine index of a CFI (0 when unknown)
  *   percentOf(cfi)        the position as a fraction 0-1 of the whole book, or null while the locations are not known
+ *   estimateOf(spine)     a fallback fraction 0-1 for a chapter while the locations are not known (never 1)
  *   close()               destroys the book
  * `opts.savedLocations` (a JSON array of CFIs, the reader's location data) is loaded when given; otherwise the locations are
- * generated in the background (ttsSession.js openBook does the same): percentOf is null until they are done.
+ * generated in the background (ttsSession.js openBook does the same): percentOf is null until they are done. Saved locations that
+ * do not load are generated instead, and a failed generation is tried again (LOCATION_TRIES).
  *
  * `sentences(args, opts)` is the same as before: it opens, yields the sentences and closes.
  * Args are the book's ids (`localLibraryItemId`, or `libraryItemId` with `serverConnectionConfigId`, as book.js).
@@ -40,25 +42,36 @@ function chaptersOf(book) {
   return chapters.sort((a, b) => a.spine - b.spine)
 }
 
-/** ttsSession.js locationsKnown: the locations are the whole book's only once they are loaded or generated */
+/** How many times the locations are generated before giving up (a failed generation is not the end of the percent) */
+export const LOCATION_TRIES = 3
+
+/**
+ * ttsSession.js locationsKnown: the locations are the whole book's only once they are loaded or generated. Saved locations that do
+ * not load (or are empty) are generated instead, and a failed generation is tried again (LOCATION_TRIES in all); when every try
+ * fails the locations stay unknown and the percent is the chapter estimate (handle.estimateOf)
+ */
 function locationsOf(book, savedLocations) {
   let done = false
+  const generate = (tries) =>
+    book.locations.generate(100).then(
+      () => {
+        done = true
+      },
+      (error) => {
+        console.warn('[readAloud] failed to generate locations', error)
+        if (tries > 1) return generate(tries - 1)
+      }
+    )
   let ready = Promise.resolve()
   if (savedLocations) {
     try {
       book.locations.load(savedLocations)
-      done = true
+      done = book.locations.length() > 0
     } catch (error) {
       console.warn('[readAloud] failed to load the saved locations', error)
     }
-  } else {
-    ready = book.locations.generate(100).then(
-      () => {
-        done = true
-      },
-      (error) => console.warn('[readAloud] failed to generate locations', error)
-    )
   }
+  if (!done) ready = generate(LOCATION_TRIES)
   const known = () => done && book.locations.length() > 0
   return {
     ready,
@@ -113,11 +126,17 @@ export function ebookSentencesModule(bridge, { api }) {
   /** The handle over an opened epub.js book (the same object open() returns; tests build it over a fake book) */
   function handleOf(book, { savedLocations = null, compareCfi = defaultCompareCfi } = {}) {
     const locations = locationsOf(book, savedLocations)
+    const spineCount = () => book.spine.length || 1
     return {
       ready: locations.ready,
       percentOf: locations.percentOf,
       /** The first place of a spine item as a fraction 0-1 of the book, or null while the locations are not known */
       percentOfSpine: locations.percentOfSpine,
+      /**
+       * A fallback fraction for a spine item while the locations are not known: the middle of the item among the book's items.
+       * It moves with the chapters and is never 1 (the end of the book is the queue running out, see readAloud.js onEnded)
+       */
+      estimateOf: (spine) => Math.min((Math.min(Math.max(spine, 0), spineCount() - 1) + 0.5) / spineCount(), 0.99),
       /** A CFI at a fraction 0-1 of the book, or null while the locations are not known */
       cfiFromPercent: locations.cfiFromPercent,
       spineOf: (cfi) => book.spine.get(cfi)?.index ?? 0,

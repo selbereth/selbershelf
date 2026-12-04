@@ -894,12 +894,23 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    */
   function movedTo(cfi, spine, atSpine) {
     if (S.handle) {
-      const f = cfi && !atSpine ? S.handle.percentOf(cfi) : S.handle.percentOfSpine(spine)
+      const f = fractionAt(cfi, spine, atSpine)
       if (typeof f === 'number') {
         S.fraction = f
         S.percent = f * 100
       }
     }
+  }
+
+  /**
+   * The fraction of the book at a place: from the locations when they are known, else the chapter estimate (ebookSentences.js
+   * estimateOf), so the percent and the saved fraction keep moving while the locations are missing. Null with no book open.
+   */
+  function fractionAt(cfi, spine, atSpine = false) {
+    if (!S || !S.handle) return null
+    const exact = cfi && !atSpine ? S.handle.percentOf(cfi) : S.handle.percentOfSpine(spine)
+    if (typeof exact === 'number') return exact
+    return typeof S.handle.estimateOf === 'function' ? S.handle.estimateOf(spine) : null
   }
 
   /**
@@ -1224,7 +1235,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const start = S.chapters[index] ? await chapterStartOf(index) : null
     if (!start) return stateOf()
     const cfi = start.cfi
-    const fraction = S.handle.percentOf(cfi)
+    const fraction = fractionAt(cfi, start.spine)
     const range = { index, ...chapterRangeOf(index) }
     // A paused native queue still holds the old chapter's sentences: native stops, then the session is not running (the one
     // way to get there, markGone). Play restarts native at the new place (resumeSession)
@@ -1499,7 +1510,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       S.cfi = entry.cfi
       S.spine = entry.spine
       if (await traceSpeech(db)) log(`readAloud: spoke id=${d.id} cfi=${entry.cfi} spine=${entry.spine} queued=${S.inNative}`)
-      const fraction = S.handle ? S.handle.percentOf(entry.cfi) : null
+      const fraction = fractionAt(entry.cfi, entry.spine)
       S.fraction = fraction
       if (fraction !== null) S.percent = fraction * 100
       updateChapter(entry.spine)
