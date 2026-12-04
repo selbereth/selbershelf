@@ -92,6 +92,8 @@ export function createCoreSession({ callCore, onCore, log = () => {}, timers = b
       voiceId: null,
       lang: metadata.language || null,
       cfi: startCfi || null,
+      // A place the reader chose (its page, a tapped sentence) is kept even on a finished book; no place is a start from the top
+      chosenPlace: !!startCfi,
       keepProgress: meta.keepProgress !== false
     }
   }

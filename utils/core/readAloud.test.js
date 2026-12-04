@@ -1612,3 +1612,91 @@ await test('a book read to its end on the server only: marked finished on the se
   assert.strictEqual(t.progress.writes.at(-1).updatePayload.isFinished, true)
   assert.strictEqual(t.progress.writes.at(-1).libraryItemId, 'srv-1')
 })
+
+// ---- a finished book starts again from its beginning (isFinished, or the saved place at the last sentence); a place the user chose is honored ----
+const LAST = realCfi(2, 69) // the book's last sentence (chapter three, the 70th of 140)
+const FIRST = realSentence(0, 0)
+/** The first sentence native is sent from the top of the book (no start id: nothing is flagged as the start) */
+const fromTop = (t) => t.native.callsOf('restart').at(-1).args.sentences[0].text
+const finishedRow = (over = {}) => ({ id: 'local-1', localLibraryItemId: 'local-1', isFinished: true, progress: 1, ebookLocation: realCfi(1, 60), ebookProgress: 0.5, lastUpdate: 500, ...over })
+
+await test('FINISHED: a download flagged finished starts again from the beginning, and the flag is cleared on the download', async () => {
+  const t = await setup({ real: {}, rows: { 'local-1': finishedRow() } })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) })
+  assert.strictEqual(fromTop(t), FIRST, 'the first sentence of the book is spoken, not the saved place')
+  assert.deepStrictEqual(t.dbx.writes.finished, [{ localLibraryItemId: 'local-1', isFinished: false }])
+  assert.strictEqual(t.progress.writes.length, 0, 'a download with no server link asks no server')
+})
+
+await test('FINISHED: the old finished place goes to the reading history, and the start is recorded from the top', async () => {
+  const t = await setup({ real: {}, rows: { 'local-1': finishedRow() } })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) })
+  const events = t.dbx.data.get('ebookHistory/local-1').events
+  assert.deepStrictEqual(events.map((e) => [e.name, e.cfi]), [['Finished', realCfi(1, 60)], ['Start', realCfi(0, 0)]])
+})
+
+await test('FINISHED: a saved place at the last sentence counts as finished, with no flag: it starts again and the server flag is cleared', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...BOOK, cfi: LAST })
+  assert.strictEqual(fromTop(t), FIRST)
+  const up = t.progress.writes.find((w) => w.updatePayload.isFinished === false)
+  assert.ok(up, 'the server is told the book is not finished')
+  assert.strictEqual(up.libraryItemId, 'srv-1')
+  assert.strictEqual(up.serverConnectionConfigId, 'cfg-1')
+  assert.strictEqual(up.updatePayload.lastUpdate, t.clock.t)
+  assert.deepStrictEqual(t.dbx.writes.finished, [], 'no download: nothing to clear on the device')
+})
+
+await test('FINISHED: after the restart the place is the start with a new time, so the server place (the last sentence, older) is not further ahead', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...BOOK, cfi: LAST })
+  await settle()
+  const last = t.progress.writes.at(-1).updatePayload
+  assert.strictEqual(last.ebookLocation, realCfi(0, 0), 'the server place is moved to the start')
+  assert.strictEqual(last.lastUpdate, t.clock.t, 'with the time of the restart, newer than the server place it replaces')
+  assert.strictEqual(t.mod.state().cfi, realCfi(0, 0))
+})
+
+await test('FINISHED: a deliberate place on a finished book is honored (the reader page start), and the flag is left as it is', async () => {
+  const t = await setup({ real: {}, rows: { 'local-1': finishedRow({ ebookLocation: LAST }) } })
+  await t.mod.startFresh({ ...LOCAL, cfi: LAST, chosenPlace: true })
+  assert.strictEqual(restartText(t), realSentence(2, 69), 'the chosen sentence is spoken')
+  assert.deepStrictEqual(t.dbx.writes.finished, [])
+  assert.deepStrictEqual(t.dbx.data.get('ebookHistory/local-1').events.map((e) => e.name), ['Start'], 'no restart: no Finished entry')
+})
+
+await test('FINISHED: a start that brings the finished flag from the server (finished: true) restarts it, with no local copy', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...BOOK, cfi: realCfi(1, 60), finished: true })
+  assert.strictEqual(fromTop(t), FIRST)
+  assert.ok(t.progress.writes.some((w) => w.updatePayload.isFinished === false))
+})
+
+await test('FINISHED: a place mid-book that is not finished is started where it is (no restart)', async () => {
+  const t = await setup({ real: {}, rows: { 'local-1': finishedRow({ isFinished: false, ebookLocation: realCfi(1, 60) }) } })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(1, 60) })
+  assert.strictEqual(restartText(t), realSentence(1, 60))
+  assert.deepStrictEqual(t.dbx.writes.finished, [])
+})
+
+await test('FINISHED: a restored session at the last sentence (play after the app was closed) starts again from the beginning', async () => {
+  const t = await setup({ real: {}, saved: savedRecord({ cfi: LAST, spine: 2, sentenceId: 139, playing: false }) })
+  await t.mod.resume({})
+  assert.strictEqual(fromTop(t), FIRST)
+  assert.ok(t.progress.writes.some((w) => w.updatePayload.isFinished === false))
+})
+
+await test('FINISHED: a restored finished session whose chapter the user moved to while paused keeps that chapter', async () => {
+  const t = await setup({ real: {}, rows: { 'local-1': finishedRow() }, saved: savedRecord({ cfi: LAST, spine: 2, sentenceId: 139, playing: false }) })
+  await t.mod.skipChapter(-1) // paused: the start of chapter three (the place the user chose), nothing spoken
+  assert.strictEqual(t.native.callsOf('restart').length, 0)
+  await t.mod.resume({})
+  assert.strictEqual(restartText(t), realSentence(2, 0), 'the chapter the user chose is read, not the book from the top')
+})
+
+await test('NOTHING TO READ: a start that finds no text sends nothing to native and leaves no session', async () => {
+  const t = await setup({ failAt: 0 })
+  await assert.rejects(() => t.mod.startFresh({ ...LOCAL, cfi: 'c0' }))
+  assert.strictEqual(t.native.callsOf('restart').length, 0, 'native is not told to start')
+  assert.strictEqual(t.mod.state().active, false)
+})

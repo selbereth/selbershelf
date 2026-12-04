@@ -134,6 +134,7 @@ await test('start sends the book and the reader place, with the core ids and the
   assert.strictEqual(call.args.libraryItemId, 's1')
   assert.strictEqual(call.args.serverConnectionConfigId, 'cfg-1')
   assert.strictEqual(call.args.cfi, 'epubcfi(/6/4)')
+  assert.strictEqual(call.args.chosenPlace, true, 'the reader chose this place: a finished book keeps it')
   assert.strictEqual(call.args.lang, 'de')
   assert.strictEqual(call.args.keepProgress, false)
   assert.strictEqual(t.store.state.tts.active, true, 'the store shows the session the core answered')

@@ -48,7 +48,8 @@ export function syncModule(bridge, { log = console.log, db, api }) {
         updated++
       } else if (local.lastUpdate > server.lastUpdate && local.ebookLocation != null && local.ebookLocation !== server.ebookLocation) {
         log(`sync: Local progress for ebook item "${rules.mediaItemIdOf(server)}" is more recent than the server's, sending ebook progress`)
-        const r = await call(config, { method: 'PATCH', endpoint: '/api/me/progress/' + local.libraryItemId, payload: { ebookLocation: local.ebookLocation, ebookProgress: local.ebookProgress, lastUpdate: local.lastUpdate } })
+        // isFinished goes too: a restarted finished book is not finished on the server (the restart is newer, see readAloud.js restartedFinished)
+        const r = await call(config, { method: 'PATCH', endpoint: '/api/me/progress/' + local.libraryItemId, payload: { ebookLocation: local.ebookLocation, ebookProgress: local.ebookProgress, lastUpdate: local.lastUpdate, isFinished: local.isFinished } })
         if (!r.error) log(`sync: Updated server ebook progress for item "${rules.mediaItemIdOf(server)}"`)
       } else {
         upToDate++

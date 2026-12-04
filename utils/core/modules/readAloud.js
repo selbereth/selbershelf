@@ -497,8 +497,21 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
   }
 
+  /** A finished book starts again from its first sentence: the old place is kept for restartedFinished (S.finishedFrom) */
+  async function restartFromBeginning(oldCfi) {
+    S.finishedFrom = { cfi: oldCfi || null }
+    await restartNative({ cfi: null, spine: 0, atSpine: false })
+    // Its place is its first sentence, as sent (a start from the top has no start id, so the place is not known otherwise)
+    if (!S.cfi && S.buffer.length) {
+      S.cfi = S.buffer[0].cfi
+      S.spine = S.buffer[0].spine
+    }
+  }
+
   /** Starts a new native stream at `at` ({cfi, spine, atSpine}) or at the session's cursor, and plays it */
-  async function restartNative({ cfi = S.cfi, spine = S.spine, atSpine = false } = {}) {
+  async function restartNative({ cfi = S.cfi, spine = S.spine, atSpine = false, finishedRule = null } = {}) {
+    // A finished book (finishedRule: the caller's finished flag, and the place is not one the user chose) starts again from the beginning
+    if (finishedRule && finishedRule.flagged) return restartFromBeginning(cfi)
     clearWord()
     streamSeq++
     S.streamId = streamSeq
@@ -534,6 +547,10 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
     const first = await firstBatch(wantStart)
     if (wantStart && S.startId === null) throw new Error('the saved place could not be found in the book')
+    // Nothing to speak (an empty book, or no text at the place): nothing is sent to native, so nothing is spoken or taken over
+    if (!first.length) throw new Error('there is nothing to read in this book')
+    // The saved place is the book's last sentence (the stream has nothing after the start): the book is finished, and starts again
+    if (finishedRule && wantStart && !atSpine && S.exhausted && first[first.length - 1].id === S.startId) return restartFromBeginning(cfi)
     // A start at a chapter (no cfi asked for) has its place only once its first sentence is known: a save before the speech starts keeps it
     if (S.cfi === null && S.startId !== null) S.cfi = (first.find((x) => x.id === S.startId) || {}).cfi || null
     noteSent(first)
@@ -693,6 +710,34 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
   }
 
+  // ---- a finished book starts again ----
+  /** The name of the history event of the finished place a restart leaves (the history names of ebookHistory.js: Start, Stop, Jump) */
+  const FINISHED_EVENT = 'Finished'
+
+  /** The finished flag of a download (its local progress row) */
+  async function flaggedFinished(ids) {
+    if (!ids.localLibraryItemId) return false
+    const row = await db.serial(() => db.store.get(COLLECTIONS.localMediaProgress, localMediaProgressId(ids.localLibraryItemId, null)))
+    return !!row && row.isFinished === true
+  }
+
+  /**
+   * A finished book has started again (restartFromBeginning), and the speech has started. The old place goes to the history; the finished flag is
+   * cleared on the download and on the server. The place the book has now is the start, saved with the time of the restart: newer than
+   * the server's old place (so the sync does not bring it back, and the watch does not take it as further ahead). A start that failed
+   * before the speech changed nothing (the callers run this after it).
+   */
+  async function restartedFinished(oldCfi, at) {
+    if (oldCfi) await addHistory(FINISHED_EVENT, oldCfi, at)
+    if (S.localLibraryItemId) {
+      await db.serial(() => db.methods.setLocalMediaProgressFinished({ localLibraryItemId: S.localLibraryItemId, isFinished: false })).catch((e) => log('readAloud: the restart not saved on the download: ' + (e && e.message)))
+    }
+    if (S.serverLibraryItemId) {
+      await progress.updateMedia({ libraryItemId: S.serverLibraryItemId, serverConnectionConfigId: S.serverConnectionConfigId, updatePayload: { isFinished: false, lastUpdate: at } }).catch((e) => log('readAloud: the restart not saved on the server: ' + (e && e.message)))
+    }
+    S.positionDirty = true // the start is saved by the caller's save (the device copy and the server)
+  }
+
   // ---- the session ----
   const openHandle = (ids, savedLocations) => ebook.open(openArgs(ids), { savedLocations: savedLocations || null })
 
@@ -776,16 +821,20 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const ids = bookIds(req)
     if (S) await stop()
     const handle = await openHandle(ids, req.savedLocations)
-    S = newSession(ids, { cfi: req.cfi || null, spine: req.cfi ? handle.spineOf(req.cfi) : 0, handle, keepProgress: req.keepProgress !== false, rate })
+    // A place the user chose (the reader page, a tapped sentence) is kept even on a finished book; a saved one is not (finishedRule)
+    const finishedRule = req.chosenPlace === true ? null : { flagged: req.finished === true || (await flaggedFinished(ids)) }
+    const cfi = req.cfi || null
+    S = newSession(ids, { cfi, spine: cfi ? handle.spineOf(cfi) : 0, handle, keepProgress: req.keepProgress !== false, rate })
     S.pauseSpine = chapterPause
     chapterPause = null
     setChapters()
     try {
-      await restartNative({ cfi: S.cfi, spine: S.spine })
+      await restartNative({ cfi: S.cfi, spine: S.spine, finishedRule })
     } catch (e) {
       await forget()
       throw e
     }
+    if (S.finishedFrom) await restartedFinished(S.finishedFrom.cfi, now())
     await addHistory(EVENT.START, S.cfi, now())
     await saveNow(now())
     return stateOf()
@@ -812,7 +861,17 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
     S.spine = S.cfi ? S.handle.spineOf(S.cfi) : S.spine
     S.preview = null
-    await restartNative({ cfi: S.cfi, spine: S.spine })
+    // A place the user moved to while paused is kept (placeMoved); a saved one at the last sentence, or a finished flag, starts again
+    const finishedRule = S.placeMoved === true ? null : { flagged: await flaggedFinished(S) }
+    const was = { cfi: S.cfi, spine: S.spine }
+    S.finishedFrom = null
+    try {
+      await restartNative({ cfi: S.cfi, spine: S.spine, finishedRule })
+    } catch (e) {
+      Object.assign(S, was) // a start that failed keeps the saved place
+      throw e
+    }
+    if (S.finishedFrom) await restartedFinished(S.finishedFrom.cfi, now())
     await addHistory(EVENT.START, S.cfi, now())
     await saveNow(now())
     return stateOf()
@@ -1247,6 +1306,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
       }
     }
     markGone()
+    S.placeMoved = true // the chapter the user chose is kept by the resume (resumeSession)
     S.cfi = cfi
     S.spine = start.spine
     S.chapterIndex = index

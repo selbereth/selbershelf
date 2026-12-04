@@ -214,13 +214,15 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
   async function playPause() {
     const { audio, tts, readAloud } = await pick()
     if (readAloud) {
-      // Only one thing owns playback: when reading starts, the audiobook is paused first
-      if (!tts.playing) await native.audio.pause()
       if (!tts.live) {
         if (!tts.snapshot.session) return errorStatus('Read aloud once in the app first')
+        // Only one thing owns playback: the audiobook gives up playback once the read-aloud has started (a failure leaves it as it was)
         await native.tts.resume(tts.snapshot.session)
+        await native.audio.pause()
         return loadingStatus(tts.snapshot.title, KIND.EPUB, Math.round(tts.rate * 100))
       }
+      // Only one thing owns playback: when reading starts, the audiobook is paused first
+      if (!tts.playing) await native.audio.pause()
       await applied(() => native.tts.playPause())
       return status()
     }
@@ -454,21 +456,28 @@ export function createHub(native, { log = () => {}, now = () => Date.now(), appl
   }
 
   async function startEpub(book) {
-    await native.audio.pause() // only one thing owns playback
     const place = await ebookPlace(book)
     if (place.unknown) return errorStatus('Could not get your place in the book: try again when online')
     // A saved place that is not a CFI cannot be read: it is not a reason to start from the top of the book
     const saved = String(place.ebookLocation || '')
     if (saved && !saved.startsWith('epubcfi')) return errorStatus('Could not read your place in the book')
     const cfi = saved
-    await native.tts.startNew({
-      libraryItemId: book.libraryItemId,
-      localLibraryItemId: book.localLibraryItemId,
-      title: book.title,
-      cfi,
-      progress: (place.ebookProgress || 0) * 100,
-      lastUpdate: place.lastUpdate || 0 // when that place was saved: the core keeps its own place when it is newer
-    })
+    try {
+      await native.tts.startNew({
+        libraryItemId: book.libraryItemId,
+        localLibraryItemId: book.localLibraryItemId,
+        title: book.title,
+        cfi,
+        progress: (place.ebookProgress || 0) * 100,
+        lastUpdate: place.lastUpdate || 0, // when that place was saved: the core keeps its own place when it is newer
+        finished: place.isFinished === true // the server's finished flag: a finished book starts again
+      })
+    } catch (error) {
+      // Nothing was read (no text at the place, or the book failed): the audiobook is left as it was
+      return errorStatus(String((error && error.message) || 'Could not start reading aloud'))
+    }
+    // Read-aloud has something to say now: only then does the audiobook give up playback (one thing owns playback)
+    await native.audio.pause()
     return loadingStatus(book.title, KIND.EPUB, Math.round((await native.tts.state()).rate * 100))
   }
 

@@ -421,7 +421,7 @@ const tests = {
     const ra = fakeReadAloud({ state: { active: false, rate: 1 } })
     const { mod } = world({ readAloud: ra })
     await mod.native.tts.startNew({ libraryItemId: 'li1', localLibraryItemId: 'd1', title: 'Book', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 100 })
-    assert.deepEqual(ra.starts, [{ localLibraryItemId: 'd1', libraryItemId: 'li1', serverConnectionConfigId: 'c1', title: 'Book', cfi: 'epubcfi(/6/4)', keepProgress: true }])
+    assert.deepEqual(ra.starts, [{ localLibraryItemId: 'd1', libraryItemId: 'li1', serverConnectionConfigId: 'c1', title: 'Book', cfi: 'epubcfi(/6/4)', finished: false, keepProgress: true }])
   },
 
   'coreRead on: newer wins on the watch start: the core place of the same book is used when it was saved after the server place': async () => {

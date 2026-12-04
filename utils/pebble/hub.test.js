@@ -106,7 +106,7 @@ test('read aloud is steered when it is playing, and the audiobook speed is left 
   assert.deepStrictEqual([sent[0].Kind, sent[0].Position, sent[0].Duration, sent[0].ChapterPosition, sent[0].ChapterDuration], [KIND.EPUB, 4250, 10000, 250, 1000])
 })
 
-test('starting read aloud pauses the audiobook first; a closed app resumes from the saved session', async () => {
+test('starting read aloud on a closed app resumes it first, and only then pauses the audiobook', async () => {
   sent.length = 0
   const { native, calls, state } = fakeNative()
   state.audio.playing = false
@@ -116,8 +116,32 @@ test('starting read aloud pauses the audiobook first; a closed app resumes from 
   const hub = createHub(native)
   const task = hub.handle(cmd(CMD.PLAY_PAUSE))
   await task
-  assert.deepStrictEqual(calls.map((c) => c[0]).slice(0, 2), ['audio.pause', 'tts.resume'])
+  assert.deepStrictEqual(calls.map((c) => c[0]).slice(0, 2), ['tts.resume', 'audio.pause'])
   assert.deepStrictEqual(sent.map((m) => m.State), [STATE.LOADING, STATE.PLAYING])
+})
+
+test('a start that finds nothing to read leaves the playing audiobook alone and answers the error', async () => {
+  const { native, calls, state } = fakeNative()
+  state.audio.playing = true
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }))
+  sent.length = 0
+  native.tts.startNew = async () => { calls.push(['tts.startNew']); throw new Error('there is nothing to read in this book') }
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
+  assert.deepStrictEqual(calls.map((c) => c[0]).filter((n) => n === 'audio.pause' || n === 'tts.startNew'), ['tts.startNew'])
+  assert.deepStrictEqual(sent.map((m) => m.State), [STATE.ERROR])
+})
+
+test('a read-aloud start of a finished book passes the server flag, and pauses the audiobook only after it starts', async () => {
+  const { native, calls } = fakeNative()
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }))
+  const get = native.api.get
+  native.api.get = async (path) => (path.startsWith('/api/me/progress/') ? { ok: true, json: { ebookLocation: 'epubcfi(/6/4)', ebookProgress: 1, lastUpdate: 5, isFinished: true } } : get(path))
+  sent.length = 0
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
+  assert.strictEqual(calls.find((c) => c[0] === 'tts.startNew')[1].finished, true)
+  assert.deepStrictEqual(calls.map((c) => c[0]).filter((n) => n === 'audio.pause' || n === 'tts.startNew'), ['tts.startNew', 'audio.pause'])
 })
 
 test('volume boost: steps of 5 dB between 0 and 40, shown in every status', async () => {
@@ -207,7 +231,7 @@ test('start: one format starts at once; two formats answer with the choice; the 
   sent.length = 0
   await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
   const start = calls.find((c) => c[0] === 'tts.startNew')
-  assert.deepStrictEqual(start[1], { libraryItemId: 'b', localLibraryItemId: null, title: 'Book B\nwith a very long title that does not fit the watch', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 0 })
+  assert.deepStrictEqual(start[1], { libraryItemId: 'b', localLibraryItemId: null, title: 'Book B\nwith a very long title that does not fit the watch', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 0, finished: false })
   assert.deepStrictEqual(sent.map((m) => m.State), [STATE.LOADING, STATE.PLAYING])
 })
 

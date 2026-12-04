@@ -74,7 +74,7 @@ const tests = {
     await t.sync.syncLocalSessionsWithServer()
     const patch = t.requests.find((r) => r.method === 'PATCH')
     assert.strictEqual(patch.url, 'https://s/api/me/progress/li-a')
-    assert.deepStrictEqual(JSON.parse(patch.body), { ebookLocation: 'y', ebookProgress: 0.3, lastUpdate: 100 })
+    assert.deepStrictEqual(JSON.parse(patch.body), { ebookLocation: 'y', ebookProgress: 0.3, lastUpdate: 100, isFinished: false })
     assert.strictEqual(t.get('localMediaProgress', 'a').ebookLocation, 'y')
   },
   async 'saved sessions: sent, results logged as events, removed; other servers kept'() {

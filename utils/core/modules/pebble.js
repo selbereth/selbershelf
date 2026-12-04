@@ -87,7 +87,7 @@ export function readAloudTts(readAloud, { db, deviceData }) {
      * Reads a book that was never read aloud, or carries on from `cfi` (the place the hub found). Newer wins: when the core's own
      * session of this book was changed after that place, its place is used instead.
      */
-    async startNew({ libraryItemId, localLibraryItemId, title, cfi, lastUpdate }) {
+    async startNew({ libraryItemId, localLibraryItemId, title, cfi, lastUpdate, finished }) {
       const own = readAloud.state()
       const sameBook = (!!localLibraryItemId && own.localLibraryItemId === localLibraryItemId) || (!!libraryItemId && own.serverLibraryItemId === libraryItemId)
       const ownIsNewer = !!own.active && sameBook && !!own.cfi && (own.updatedAt || 0) > (lastUpdate || 0)
@@ -98,6 +98,8 @@ export function readAloudTts(readAloud, { db, deviceData }) {
         serverConnectionConfigId: config ? config.id : null,
         title: title || '',
         cfi: ownIsNewer ? own.cfi : cfi || null,
+        // A place the watch starts from is a saved one (not chosen): a finished book starts again (readAloud.js startPlanOf)
+        finished: finished === true,
         keepProgress: true
       })
     },
