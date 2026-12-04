@@ -20,6 +20,9 @@ export const SERVER_CHECK_TIMEOUT_MS = 4000
 export const WAIT_SECONDS = 20
 export const NUDGE_LIMIT = 3
 const ENTRY = ['handle', 'opened', 'closed', 'status', 'startPlaying', 'awaitPlaying']
+/** The player states that are a use of the audiobook (the phone's play, pause, seek, end and close) */
+const AUDIO_USE_REASONS = ['playing', 'paused', 'seeked', 'ended', 'closed']
+const AUDIO_USE_KEY = 'audiobook'
 
 /** AudioPrimitives.kt awaitPlaying: nudge the player to play at seconds 2, 5, 8 ..., three times at most */
 export function shouldNudge(second, nudges) {
@@ -150,6 +153,23 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
   }
   const playerState = () => player('getState')
 
+  /**
+   * When the audiobook was last used, on the device clock (ms): the latest of the phone's player events and the watch's audiobook
+   * commands. It is kept in the core db, so a force-stop keeps it. The session's own updatedAt is not used: for a server session it is
+   * the server's clock, and a pause does not move it, so a read-aloud used after the book was loaded outranked the pause.
+   */
+  const stampAudioUse = (at) => db.serial(async () => {
+    const prev = await db.store.get(C.lastUse, AUDIO_USE_KEY)
+    if (!prev || at >= prev.at) await db.store.put(C.lastUse, AUDIO_USE_KEY, { at })
+  })
+  const audioUsedAt = async () => ((await db.store.get(C.lastUse, AUDIO_USE_KEY)) || {}).at || 0
+  // The core runs the watch only when its switch is on (corePebble, or coreRead: core.js). Off, nothing here is written or sent: Kotlin keeps its own record
+  const recordingOn = bridge.call('system', 'flags', {}).then((f) => f?.corePebble === true || f?.coreRead === true, () => false)
+  const recordAudioUse = async (t) => {
+    if (!(await recordingOn)) return
+    await stampAudioUse(t ?? now()).catch((e) => log('Pebble: could not record the audiobook use: ' + (e && e.message)))
+  }
+
   /** Resolves with the answer, or {error} when it is not there within SERVER_CHECK_TIMEOUT_MS */
   function withDeadline(promise) {
     let timer
@@ -249,7 +269,8 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
         const p = await playerState()
         const last = (await deviceData()).lastPlaybackSession || null
         const speed = await pebble('savedRate')
-        const lastUpdatedAt = (last && last.updatedAt) || 0
+        // When the audiobook was last used, on the device clock (see stampAudioUse); not the session's updatedAt (see there)
+        const lastUpdatedAt = await audioUsedAt()
         if (p.live && p.loaded) return { live: true, speed, lastUpdatedAt, playing: !!p.lazyPlaying, time: p.positionSec, session: sessionOf(p.session) }
         return { live: !!p.live, speed, lastUpdatedAt, playing: false, time: last ? last.currentTime || 0 : 0, session: last ? sessionOf(last) : null }
       },
@@ -348,6 +369,20 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     },
     pebble: { send: (items) => pebble('pebble.send', { items }) }
   }
+
+  // The watch's audiobook commands are uses of it too: stamped when they succeed (the phone's event may come later, or not at all)
+  for (const name of ['playPause', 'pause', 'jump', 'seek', 'start']) {
+    const primitive = native.audio[name]
+    native.audio[name] = async (...args) => {
+      const r = await primitive(...args)
+      if (!(r && r.error)) await recordAudioUse(now())
+      return r
+    }
+  }
+
+  // The phone's own use: each play, pause, seek, end and close of the player (its native time), and each book opened
+  bridge.on('player', 'state', (d, t) => { if (AUDIO_USE_REASONS.includes(d && d.reason)) recordAudioUse(t) })
+  bridge.on('session', 'opened', (d, t) => recordAudioUse(t))
 
   const hub = createHub(native, { log, now, applyWaitMs })
 

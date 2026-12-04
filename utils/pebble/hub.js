@@ -7,7 +7,8 @@
  * decides anything. To port to a platform, implement the primitives there:
  *
  *   audio.state()            -> { live, playing, time, speed, lastUpdatedAt, session: { title, duration, chapters: [{ title, start, end }] } | null }
- *                               `live`: the player is running; `session` is the loaded book, or the one played last
+ *                               `live`: the player is running; `session` is the loaded book, or the one played last;
+ *                               `lastUpdatedAt`: when the audiobook was last used (ms, the device clock: the same clock as tts.snapshot.updatedAt)
  *   audio.playPause()        -> { loading?, title?, error? }   toggles; with nothing healthy loaded it loads the book played last
  *   audio.pause()
  *   audio.jump(forward)      the app's own skip amounts
