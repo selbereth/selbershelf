@@ -297,7 +297,7 @@ const tests = {
     for (const lastUpdate of [100, 50]) {
       const { mod, w, logs, has } = linked({ requests: { '/api/me/progress/li1': serverAt(lastUpdate, 999) } })
       await mod.native.audio.start({ localLibraryItemId: 'd1' })
-      assert.ok(!w.calls.some((c) => c.startsWith('store.put')))
+      assert.ok(!w.calls.some((c) => c.startsWith('store.put localMediaProgress'))) // the audiobook's use is stored too, not the progress
       assert.equal(w.progress.d1.currentTime, 10)
       assert.ok(has('player.loadLocal'))
       assert.deepEqual(logs, ['Pebble start: local progress is current'])
@@ -319,7 +319,7 @@ const tests = {
     const took = Date.now() - t0
     assert.ok(took >= SERVER_CHECK_TIMEOUT_MS - 50 && took < SERVER_CHECK_TIMEOUT_MS + 2000, 'took ' + took + ' ms')
     assert.ok(has('player.loadLocal'))
-    assert.ok(!w.calls.some((c) => c.startsWith('store.put')))
+    assert.ok(!w.calls.some((c) => c.startsWith('store.put localMediaProgress'))) // the audiobook's use is stored too, not the progress
     assert.deepEqual(logs, ['Pebble start: could not check the server (no answer in time), using local progress'])
   },
 

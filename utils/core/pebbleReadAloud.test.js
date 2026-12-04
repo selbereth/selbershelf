@@ -17,6 +17,8 @@ const CHAPTERS = [
   { id: 'c1', title: 'One', spine: 1, href: 'a' },
   { id: 'c2', title: 'Two', spine: 2, href: 'b' }
 ]
+/** The base of the test clock (ms): a real epoch-like value, so the watch's hello is never inside its dedupe window */
+const BASE = 1_000_000
 const DEVICE = { serverConnectionConfigs: [{ id: 'cfg-1', address: 'http://a', token: 't' }], lastServerConnectionConfigId: 'cfg-1', lastPlaybackSession: null }
 const NAME = Object.fromEntries(Object.entries(KEY).map(([name, k]) => [k.id, name[0].toLowerCase() + name.slice(1)]))
 const settle = async () => {
@@ -65,8 +67,12 @@ function fakeEbook() {
  * One app process: the native side, the core's read-aloud and the core's pebble (the hub). `store` is the core's database, which is
  * what survives the app being gone: a second process on the same store is the app started again.
  */
-function process_({ store = new Map() } = {}) {
-  const w = { sent: [], calls: [], hangRestart: false, failRestart: false, ebook: fakeEbook() }
+function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true } = {}) {
+  const w = {
+    sent: [], calls: [], hangRestart: false, failRestart: false, ebook: fakeEbook(), clock,
+    device: { ...DEVICE, ...(device || {}) }, // the device record: lastPlaybackSession is what the watch's audiobook is read from
+    player: { live: false, loaded: false, idle: false, session: null }
+  }
   const answer = async (connector, method, args) => {
     if (connector === 'system') return method === 'flags' ? { coreRead: true } : { connected: true }
     if (connector === 'readAloud') {
@@ -75,7 +81,18 @@ function process_({ store = new Map() } = {}) {
       if (method === 'restart' && w.failRestart) throw new Error('native refused restart')
       return {}
     }
-    if (connector === 'player') return method === 'bind' ? { live: false } : method === 'getState' ? { live: false, loaded: false, idle: false, session: null } : {}
+    if (connector === 'player') {
+      w.calls.push('player.' + method)
+      if (method === 'bind') return { live: w.player.live }
+      if (method === 'getState') return w.player
+      // The native player reports what it did, on the device clock, as the phone does (PlayerConnector.emitState)
+      if (method === 'playPause' || method === 'pauseService' || method === 'playService') {
+        const playing = method === 'playService' ? true : method === 'pauseService' ? false : !w.player.lazyPlaying
+        w.player.lazyPlaying = playing
+        if (emitOnPause) emit(playing ? 'playing' : 'paused')
+      }
+      return {}
+    }
     if (connector === 'pebble') {
       if (method === 'savedRate') return 1
       if (method === 'device.volume') return 0
@@ -95,6 +112,7 @@ function process_({ store = new Map() } = {}) {
     ready() {}
   }
   const bridge = createBridge(transport)
+  const emit = (reason) => bridge.handleEvent('player', 'state', JSON.stringify({ reason, playing: reason === 'playing', positionSec: w.player.positionSec || 0 }), clock.t)
   const db = {
     onSignOut: () => {},
     serial: (fn) => fn(),
@@ -104,17 +122,17 @@ function process_({ store = new Map() } = {}) {
       delete: async (c, id) => { store.delete(c + '/' + id) }
     },
     methods: {
-      getDeviceData: async () => DEVICE,
+      getDeviceData: async () => w.device,
       getLocalLibraryItem: async () => ({}),
       updateLocalEbookProgress: async (a) => ({ localMediaProgress: { id: a.localLibraryItemId, ebookLocation: a.ebookLocation, ebookProgress: a.ebookProgress, lastUpdate: 1 } })
     }
   }
   const timers = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t }
-  const readAloud = readAloudModule(bridge, { db, progress: { updateMedia: async () => ({}) }, ebook: w.ebook, now: () => 1_000_000, log: () => {}, setTimer: timers, clearTimer: clearTimeout, tts: null, emitToUi: () => {} })
+  const readAloud = readAloudModule(bridge, { db, progress: { updateMedia: async () => ({}) }, ebook: w.ebook, now: () => clock.t, log: () => {}, setTimer: timers, clearTimer: clearTimeout, tts: null, emitToUi: () => {} })
   readAloud.start()
   const api = { resolveServer: async () => null, request: async () => ({ error: 'offline' }) }
-  const mod = pebbleModule(bridge, { api, server: {}, db, readAloud, log: () => {}, sleep: async () => {}, applyWaitMs: 50 })
-  return { w, bridge, mod, readAloud, store, ready: async () => { await readAloud.ready(); await settle() } }
+  const mod = pebbleModule(bridge, { api, server: {}, db, readAloud, log: () => {}, sleep: async () => {}, applyWaitMs: 50, now: () => clock.t })
+  return { w, bridge, mod, readAloud, store, clock, ready: async () => { await readAloud.ready(); await settle() }, emit: (reason) => emit(reason) }
 }
 
 /** The watch's command, as the native side hands it to the core (`run` is the entry point the core serves) */
@@ -127,7 +145,185 @@ function lastStatus(w) {
 }
 const sentCount = (w) => w.sent.filter((items) => items.some(([id]) => id === KEY.State.id)).length
 
+// --- Which book the watch shows and controls: the one used last (audiobook or read-aloud), in every case below ---
+
+/** An audiobook as the native player reports it when it is loaded (playing or paused as the test says) */
+const BOOK_A = { live: true, loaded: true, idle: false, lazyPlaying: true, positionSec: 10, session: { displayTitle: 'Book A', duration: 3600, chapters: [] } }
+/** The device record's audiobook session, as the Kotlin side keeps it: its updatedAt is the time the session was made (a server session: the server's clock) */
+const staleSession = (updatedAt) => ({ displayTitle: 'Book A', duration: 3600, chapters: [], currentTime: 10, updatedAt, libraryItemId: 'li-a', localLibraryItem: null, serverConnectionConfigId: 'cfg-1' })
+
+/** The audiobook is playing (the player loaded it and started it at `at`) */
+async function audioPlaying(p, at) {
+  p.clock.t = at
+  p.w.player = { ...BOOK_A, lazyPlaying: true }
+  p.emit('playing')
+  await settle()
+}
+/** Read-aloud is started on the book (a fresh session, playing) at `at` */
+async function readAloudStarted(p, at) {
+  p.clock.t = at
+  if (p.w.player.live && p.w.player.lazyPlaying) { // starting read-aloud pauses the audiobook (the hub does it, and the phone reports it)
+    p.w.player.lazyPlaying = false
+    p.emit('paused')
+  }
+  await p.readAloud.startFresh({ localLibraryItemId: 'd1', title: 'Dune', cfi: 'c10', serverConnectionConfigId: 'cfg-1' })
+  await settle()
+}
+async function readAloudPaused(p, at) {
+  p.clock.t = at
+  await p.readAloud.pause()
+  await settle()
+}
+const statusNow = async (p) => p.mod.run('status')
+
+const lastUsedTests = {
+  'last used: audiobook playing after a read-aloud is the one shown and playing': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await readAloudStarted(p, BASE + 200)
+    await readAloudPaused(p, BASE + 210)
+    await audioPlaying(p, BASE + 300)
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.AUDIO, 'the audiobook was used last')
+    assert.equal(s.state, STATE.PLAYING)
+    assert.equal(s.title, 'Book A')
+  },
+
+  'last used: read-aloud playing after an audiobook is the one shown and playing': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.EPUB, 'read-aloud was started last')
+    assert.equal(s.state, STATE.PLAYING)
+  },
+
+  // The reported bug (1): the audiobook is paused from the watch, the next status showed the stale read-aloud.
+  // The audiobook's stamp was its session's (made when it was loaded), so a read-aloud used after the load outranked the pause.
+  'last used: an audiobook paused from the watch is shown paused, not the read-aloud used before the pause': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    await readAloudPaused(p, BASE + 210)
+    await audioPlaying(p, BASE + 250) // the audiobook is played again on the phone, after the read-aloud
+    p.clock.t = BASE + 300
+    await command(p, CMD.PLAY_PAUSE) // the audiobook is playing, so this pauses it
+    await settle()
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.AUDIO, 'the audiobook was paused last')
+    assert.equal(s.state, STATE.PAUSED)
+    assert.equal(s.title, 'Book A')
+  },
+
+  // The same pause when the phone reports it late: the watch's own pause is the use, so it counts without the event
+  'last used: the watch pauses the audiobook and the phone reports nothing: the audiobook is still the one shown': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) }, emitOnPause: false })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    await readAloudPaused(p, BASE + 210)
+    await audioPlaying(p, BASE + 250) // the audiobook is played again on the phone, after the read-aloud
+    p.clock.t = BASE + 300
+    await command(p, CMD.PLAY_PAUSE)
+    await settle()
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.AUDIO)
+    assert.equal(s.state, STATE.PAUSED)
+  },
+
+  // The watch's app closed and opened again (its UI closed): the book used last is still the one shown
+  'last used: the watch app closed and opened again shows the audiobook paused last': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    await readAloudPaused(p, BASE + 210)
+    await audioPlaying(p, BASE + 250) // the audiobook is played again on the phone, after the read-aloud
+    p.clock.t = BASE + 300
+    await command(p, CMD.PLAY_PAUSE)
+    await settle()
+    await p.mod.run('closed')
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.AUDIO, 'after the watch app closed, the audiobook paused last is still shown')
+    assert.equal(s.state, STATE.PAUSED)
+  },
+
+  // The reported bug (2): after a force-stop the hello showed the audiobook, not the read-aloud played just before.
+  // The audiobook's stamp came from the server's clock (its session was made on the server), read-aloud's from the phone's:
+  // with the server's clock ahead, the older use won. Both are on the device clock now, and the stamps survive the process.
+  'last used: after a force-stop the read-aloud used last is the one shown (the server clock is ahead of the phone)': async () => {
+    const store = new Map()
+    const p1 = process_({ store, clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 900) } })
+    await p1.ready()
+    await audioPlaying(p1, BASE + 100)
+    await readAloudStarted(p1, BASE + 200)
+    await readAloudPaused(p1, BASE + 210)
+    // the app is force-stopped and started again on the same database
+    const p2 = process_({ store, clock: { t: BASE + 400 }, device: { lastPlaybackSession: staleSession(BASE + 900) } })
+    await p2.ready()
+    const s = await statusNow(p2)
+    assert.equal(s.kind, KIND.EPUB, 'read-aloud was used last, before the kill')
+    assert.equal(s.state, STATE.PAUSED)
+  },
+
+  'last used: after a force-stop the audiobook used last is the one shown': async () => {
+    const store = new Map()
+    const p1 = process_({ store, clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p1.ready()
+    await readAloudStarted(p1, BASE + 200)
+    await readAloudPaused(p1, BASE + 210)
+    await audioPlaying(p1, BASE + 300)
+    p1.w.player = { ...BOOK_A, lazyPlaying: false }
+    p1.clock.t = BASE + 310
+    p1.emit('paused')
+    await settle()
+    const p2 = process_({ store, clock: { t: BASE + 400 }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p2.ready()
+    const s = await statusNow(p2)
+    assert.equal(s.kind, KIND.AUDIO, 'the audiobook was used last, before the kill')
+    assert.equal(s.state, STATE.PAUSED)
+  },
+
+  // The buttons act on the book that is shown: after the audiobook was paused last, play resumes the audiobook, not the read-aloud
+  'last used: play from the watch resumes the book shown (the audiobook paused last), not the read-aloud': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    await readAloudPaused(p, BASE + 210)
+    await audioPlaying(p, BASE + 250) // the audiobook is played again on the phone, after the read-aloud
+    p.clock.t = BASE + 300
+    await command(p, CMD.PLAY_PAUSE)
+    await settle()
+    p.clock.t = BASE + 400
+    await command(p, CMD.PLAY_PAUSE)
+    await settle()
+    assert.ok(p.w.calls.filter((c) => c === 'player.playPause').length === 2, 'the audiobook got both play/pause presses')
+    assert.equal(p.readAloud.state().playing, false, 'read-aloud was not started')
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.AUDIO)
+    assert.equal(s.state, STATE.PLAYING)
+  },
+
+  // The buttons act on the read-aloud when it is the one shown (playing)
+  'last used: play/pause from the watch pauses the read-aloud when it is the one playing': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    p.clock.t = BASE + 300
+    await command(p, CMD.PLAY_PAUSE)
+    await settle()
+    assert.equal(p.readAloud.state().playing, false, 'the read-aloud shown is paused')
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.EPUB)
+    assert.equal(s.state, STATE.PAUSED)
+  }
+}
 const tests = {
+  ...lastUsedTests,
   'chapter next while playing: the reply after it shows the chapter the skip went to, not the old one': async () => {
     const p = process_()
     await p.ready()
