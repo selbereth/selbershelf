@@ -696,6 +696,18 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   // ---- the session ----
   const openHandle = (ids, savedLocations) => ebook.open(openArgs(ids), { savedLocations: savedLocations || null })
 
+  /**
+   * A server book that has a downloaded ebook is read from the download (bookIds: a local copy is read from the file when it exists).
+   * Callers that only know the server id (the watch's shelves carry no local id) get the download here, so the place is saved on it
+   * too. The download must be the same account's when both are known; a download without an ebook file is not a copy to read.
+   */
+  async function withDownload(req) {
+    if (req.localLibraryItemId || !req.libraryItemId) return req
+    const items = await db.store.list(COLLECTIONS.localLibraryItems)
+    const copy = items.find((i) => i.libraryItemId === req.libraryItemId && i.media && i.media.ebookFile && (!req.serverConnectionConfigId || !i.serverConnectionConfigId || i.serverConnectionConfigId === req.serverConnectionConfigId))
+    return copy ? { ...req, localLibraryItemId: copy.id } : req
+  }
+
   function newSession(ids, extra) {
     return {
       ...ids,
@@ -759,7 +771,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   }
 
   /** A new session from `req.cfi` or the start of the book. A running session of another book is stopped first */
-  async function startFresh(req) {
+  async function startFresh(given) {
+    const req = await withDownload(given)
     const ids = bookIds(req)
     if (S) await stop()
     const handle = await openHandle(ids, req.savedLocations)
@@ -1642,7 +1655,22 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   async function onEnded(d, t) {
     if (!S) return
     if (S.cfi) await savePosition(at0(t), 1)
+    await markFinished()
     await forget()
+  }
+
+  /**
+   * The book read to its end is finished (the `ended` contract: the book is finished). The download gets the flag the way the Mark as
+   * finished button sets it (db.setLocalMediaProgressFinished), the server gets isFinished in a progress update. Only with the progress kept.
+   */
+  async function markFinished() {
+    if (!S || !S.keepProgress) return
+    if (S.localLibraryItemId) {
+      await db.serial(() => db.methods.setLocalMediaProgressFinished({ localLibraryItemId: S.localLibraryItemId, isFinished: true })).catch((e) => log('readAloud: finished not saved on the download: ' + (e && e.message)))
+    }
+    if (S.serverLibraryItemId) {
+      await progress.updateMedia({ libraryItemId: S.serverLibraryItemId, serverConnectionConfigId: S.serverConnectionConfigId, updatePayload: { isFinished: true } }).catch((e) => log('readAloud: finished not saved on the server: ' + (e && e.message)))
+    }
   }
 
   // ---- the account the session belongs to ----
@@ -1734,8 +1762,9 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     const chapters = Array.isArray(rec.chapters) ? rec.chapters.map((c) => ({ id: c.id, title: c.title, spine: c.spine })) : []
     const spine = rec.spine || 0
     const chapterIndex = indexAtSpine(chapters, spine)
+    const ids = await withDownload({ localLibraryItemId: rec.localLibraryItemId || null, libraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null })
     S = newSession(
-      { localLibraryItemId: rec.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', coverPath: rec.coverPath || null, voiceId: rec.voiceId || null, lang: rec.lang || null },
+      { localLibraryItemId: ids.localLibraryItemId || null, serverLibraryItemId: rec.serverLibraryItemId || null, serverConnectionConfigId: rec.serverConnectionConfigId || null, title: rec.title || '', author: rec.author || '', coverUri: rec.coverUri || '', coverPath: rec.coverPath || null, voiceId: rec.voiceId || null, lang: rec.lang || null },
       { cfi: rec.cfi, spine, sentenceId: rec.sentenceId ?? null, percent: rec.percent ?? null, rate, keepProgress: rec.keepProgress !== false, updatedAt: rec.savedAt || 0, chapters, chapterIndex, range: { index: chapterIndex, start: rec.chapterStart || 0, end: rec.chapterEnd || 0 } }
     )
     // The record was saved while the session played; the restored session is paused (S.playing is false), so the record says so too.

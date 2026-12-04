@@ -129,6 +129,7 @@ function process_({ store = new Map(), clock = { t: BASE }, device = null, emitO
     onSignOut: () => {},
     serial: (fn) => fn(),
     store: {
+      list: async (c) => [...store.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => v),
       get: async (c, id) => store.get(c + '/' + id) ?? null,
       put: async (c, id, v) => { store.set(c + '/' + id, JSON.parse(JSON.stringify(v))) },
       delete: async (c, id) => { store.delete(c + '/' + id) }

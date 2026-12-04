@@ -141,7 +141,7 @@ function fakeNative({ coreRead = true, failCalls = [] } = {}) {
 function fakeDb(rows = {}, device = { lastServerConnectionConfigId: 'cfg-1', serverConnectionConfigs: [{ id: 'cfg-1' }] }) {
   const data = new Map()
   for (const [id, v] of Object.entries(rows)) data.set('localMediaProgress/' + id, v)
-  const writes = { local: [], records: 0 }
+  const writes = { local: [], records: 0, finished: [] }
   const clock = { t: 0 }
   const signOutHooks = []
   const db = {
@@ -153,10 +153,15 @@ function fakeDb(rows = {}, device = { lastServerConnectionConfigId: 'cfg-1', ser
         if (c === 'readAloud') writes.records++
         data.set(c + '/' + id, JSON.parse(JSON.stringify(v)))
       },
-      delete: async (c, id) => data.delete(c + '/' + id)
+      delete: async (c, id) => data.delete(c + '/' + id),
+      list: async (c) => [...data.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => v)
     },
     methods: {
       getDeviceData: async () => device,
+      setLocalMediaProgressFinished: async (a) => {
+        writes.finished.push(a)
+        return { localMediaProgress: { id: a.localLibraryItemId, isFinished: a.isFinished } }
+      },
       updateLocalEbookProgress: async (a) => {
         writes.local.push(a)
         const row = data.get('localMediaProgress/' + a.localLibraryItemId) || { id: a.localLibraryItemId, libraryItemId: a.localLibraryItemId }
@@ -210,7 +215,7 @@ function fakeTimers() {
 }
 
 /** A core with the module on (or off) and the fakes. `saved` is a session record already in the store */
-async function setup({ screen = false, coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false, real = null } = {}) {
+async function setup({ screen = false, coreRead = true, known = false, rows, failServer = null, failOpen = null, failAt = null, failCalls = [], saved = null, now = 1_000_000, hang = false, tts = null, rateSaved = null, device = undefined, realHistory = false, real = null, items = [] } = {}) {
   const clock = { t: now }
   const native = fakeNative({ coreRead, failCalls })
   const ebook = fakeEbook({ known, failOpen, failAt, hang, realHistory, real })
@@ -218,6 +223,7 @@ async function setup({ screen = false, coreRead = true, known = false, rows, fai
   dbx.clock.t = clock.t
   if (rateSaved) dbx.data.set('readAloud/rate', { rate: rateSaved })
   if (saved) dbx.data.set('readAloud/' + KEY, JSON.parse(JSON.stringify(saved)))
+  for (const item of items) dbx.data.set('localLibraryItems/' + item.id, item) // before the start: the restore reads them
   const progress = fakeProgress({ failServer })
   const timers = fakeTimers()
   const logs = []
@@ -1526,4 +1532,50 @@ await test('turning words off by the screen drops its lease', async () => {
   await t.mod.wantWords(true)
   await t.mod.wantWords(false)
   assert.strictEqual(t.timers.list.filter((x) => x.ms === WORDS_LEASE_MS && !x.cleared).length, 0)
+})
+
+// ---- a server book with a downloaded copy: the copy is read and its progress is saved on it (the watch starts a book by its server id) ----
+const DOWNLOAD = { id: 'local-1', libraryItemId: 'srv-1', serverConnectionConfigId: 'cfg-1', media: { ebookFile: { ino: '1' } } }
+
+await test('REAL handle: a server book that has a downloaded ebook is read from the download, and the place is saved on the download too', async () => {
+  const t = await setup({ real: {}, known: true, items: [DOWNLOAD] })
+  await t.mod.startFresh({ ...BOOK, cfi: realCfi(1, 60) })
+  assert.strictEqual(t.ebook.opens[0].args.localLibraryItemId, 'local-1', 'the download is opened, not the server item')
+  t.clock.t += POSITION_MS
+  await t.native.step(3, t.clock.t)
+  await settle()
+  assert.ok(t.dbx.writes.local.length >= 1, 'the device progress is written while the session plays')
+  assert.strictEqual(t.dbx.writes.local.at(-1).localLibraryItemId, 'local-1')
+  assert.ok(t.progress.writes.length >= 1, 'and the server progress')
+})
+
+await test('a server book with no downloaded ebook keeps reading the server item', async () => {
+  const t = await setup({ real: {}, items: [{ id: 'local-2', libraryItemId: 'srv-1', media: {} }] })
+  await t.mod.startFresh({ ...BOOK, cfi: realCfi(1, 60) })
+  assert.strictEqual(t.ebook.opens[0].args.libraryItemId, 'srv-1')
+  assert.strictEqual(t.ebook.opens[0].args.localLibraryItemId, undefined)
+})
+
+await test('a saved session of a server book is resumed from the download when one exists', async () => {
+  const t = await setup({ real: {}, items: [DOWNLOAD], saved: savedRecord({ localLibraryItemId: null, playing: false, cfi: realCfi(1, 60), spine: 1 }) })
+  await t.mod.begin({ ...BOOK })
+  assert.strictEqual(t.ebook.opens[0].args.localLibraryItemId, 'local-1')
+})
+
+await test('the book read to the end is marked finished on the download (the local copy of a local book)', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...LOCAL, cfi: 'c0' })
+  await t.native.emit('ended', {}, t.clock.t)
+  await settle()
+  assert.deepStrictEqual(t.dbx.writes.finished, [{ localLibraryItemId: 'local-1', isFinished: true }])
+})
+
+await test('a book read to its end on the server only: marked finished on the server, no download to mark', async () => {
+  const t = await setup({ known: true })
+  await t.mod.startFresh({ ...BOOK, cfi: 'c0' })
+  await t.native.emit('ended', {}, t.clock.t)
+  await settle()
+  assert.deepStrictEqual(t.dbx.writes.finished, [])
+  assert.strictEqual(t.progress.writes.at(-1).updatePayload.isFinished, true)
+  assert.strictEqual(t.progress.writes.at(-1).libraryItemId, 'srv-1')
 })

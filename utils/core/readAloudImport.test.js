@@ -60,6 +60,7 @@ function fakeDb({ rows = {}, device = DEVICE, failPut = null } = {}) {
     onSignOut: () => {},
     serial: (fn) => fn(),
     store: {
+      list: async (c) => [...data.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => v),
       get: async (c, id) => {
         const v = data.get(c + '/' + id)
         return v === undefined ? undefined : JSON.parse(JSON.stringify(v))
