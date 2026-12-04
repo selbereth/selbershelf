@@ -492,12 +492,24 @@ def place_of(answer):
 
 def same_place(a, b, kind):
     """The same place on the watch. Playing time moves the position, so the audiobook allows a few seconds (the pause that reads
-    it comes after); read-aloud is compared by chapter and chapter number while it plays"""
+    it comes after). Read-aloud is read paused and settled, so its position (book and chapter) must be exactly the same."""
     if not a or not b or a["chapter"] != b["chapter"] or a["chNo"] != b["chNo"]:
         return False
     if kind == "audio":
         return abs((a["pos"] or 0) - (b["pos"] or 0)) <= 5
-    return True
+    return a["pos"] == b["pos"] and a["chPos"] == b["chPos"]
+
+
+def settled(w, answer, tries=5):
+    """The status once two reads in a row agree. A read-aloud that is still reading moves the place, and a pause is saved a
+    moment after the answer, so a read is trusted only when the next one (3 s later, past the phone's 2 s hello rule) is the same.
+    Returns the last read when they never agree (the check then fails on it)."""
+    for _ in range(tries):
+        again = w.status(wait=3.0)
+        if again is not None and place_of(again) == place_of(answer):
+            return again
+        answer = again
+    return answer
 
 
 def last_status(answers):
@@ -525,6 +537,11 @@ def run_fast_taps(report, kind, state):
     if not paused or paused.get(1) != 1:
         report.check(name, "pause (command 1)", "PAUSED", decode(paused) if paused else "no reply", False)
         return
+    # Read-aloud: a place inside a paragraph is not where a skip goes (a skip lands on a paragraph start). So the start is made a
+    # paragraph start: the read settles, then one paused skip (no speech) moves to the next paragraph start, and that settles too.
+    if kind == "epub":
+        paused = settled(w, paused)
+        paused = settled(w, last_status(w.send(CMD_SKIP_FORWARD, wait=2.0)))
     # The reads are the phone's answers to the last press (a hello within 2 s of an answer is ignored by the phone)
     start = place_of(paused)
     # A: six single back presses, one message each (the reference). Playing: play, presses sent while it plays, then pause and read
@@ -532,27 +549,27 @@ def run_fast_taps(report, kind, state):
         pres(w, CMD_PLAY, 2.5)
     for _ in range(FAST_TAPS):
         last = w.send(CMD_SKIP_BACK, wait=1.0)
-    singles = place_of(last_status(last))
+    singles = place_of(settled(w, last_status(last)))
     if state == "playing":
-        singles = place_of(pres(w, CMD_PLAY, 2.5))  # this pauses and reads the place
+        singles = place_of(settled(w, pres(w, CMD_PLAY, 2.5)))  # this pauses and reads the place, once it has settled
     # back to the start with six single forward presses, paused
     for _ in range(FAST_TAPS):
         last = w.send(CMD_SKIP_FORWARD, wait=1.0)
-    back_to_start = place_of(last_status(last))
+    back_to_start = place_of(settled(w, last_status(last)))
     report.check(name, f"{FAST_TAPS} single forward presses return to the start place", str(start),
                  str(back_to_start), same_place(back_to_start, start, kind))
     # B: the same six back presses as ONE counted message, in the same state
     if state == "playing":
         pres(w, CMD_PLAY, 2.5)  # play
     last = w.send(CMD_SKIP_BACK, wait=4.0, count=FAST_TAPS)
-    counted = place_of(last_status(last))
+    counted = place_of(settled(w, last_status(last)))
     if state == "playing":
-        counted = place_of(pres(w, CMD_PLAY, 2.5))
+        counted = place_of(settled(w, pres(w, CMD_PLAY, 2.5)))
     report.check(name, f"one message with count {FAST_TAPS} moves the same as {FAST_TAPS} single presses", str(singles),
                  str(counted), same_place(counted, singles, kind) and counted is not None and counted["state"] == 1)
     # C: a counted forward returns to the start place (paused)
     last = w.send(CMD_SKIP_FORWARD, wait=4.0, count=FAST_TAPS)
-    forward = place_of(last_status(last))
+    forward = place_of(settled(w, last_status(last)))
     report.check(name, f"one forward message with count {FAST_TAPS} returns to the start place", str(start),
                  str(forward), same_place(forward, start, kind))
     bad = [line for line in adb("logcat", "-d", "-s", "PebbleListenerService:E", "CoreDebug:E").splitlines() if FAILURE_RX.search(line)]
