@@ -100,13 +100,16 @@ object DebugLog {
     if (running) Log.i(TAG, "onTrimMemory level=$level")
   }
 
-  /** Console message of the UI web view. In debug builds Capacitor already logs it to logcat, so only release writes it. */
+  /**
+ * Console message of the UI web view. Only release writes it (debug builds have it in logcat already). Called from ConsoleForwarder's
+ * background thread, never the main thread; the line is redacted, then cut to a bound.
+ */
   fun console(message: String, source: String, line: Int) {
     if (BuildConfig.DEBUG || !running) return
     val text = message.replace('\n', ' ')
     val formatted = "${timestamp()} ${Process.myPid()} 0 I Capacitor/Console: $text ($source:$line)"
     synchronized(lock) {
-      if (running) appendLocked(collapser.offer(DebugLogRules.redact(formatted)))
+      if (running) appendLocked(collapser.offer(DebugLogRules.bounded(DebugLogRules.redact(formatted))))
     }
   }
 

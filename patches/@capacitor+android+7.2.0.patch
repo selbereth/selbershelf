@@ -1,9 +1,9 @@
 diff --git a/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/LogRedactor.java b/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/LogRedactor.java
 new file mode 100644
-index 0000000..5eb826e
+index 0000000..5483e0c
 --- /dev/null
 +++ b/node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/LogRedactor.java
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +package com.getcapacitor;
 +
 +import java.util.regex.Matcher;
@@ -24,9 +24,11 @@ index 0000000..5eb826e
 +    private static final Pattern COOKIE = Pattern.compile("(?i)((?:set-)?cookie[\"']?\\s*[:=]\\s*[\"']?)[^\\r\\n\"']*");
 +    private static final Pattern SECRET_KEY = Pattern.compile(
 +        "(?i)((?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|api[_-]?key|client[_-]?secret|secret)[\"']?\\s*[:=]\\s*)" +
-+        "(\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*'|[^\\s,&;}\\]\"']+)"
++        "(\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"|'[^']*'|[^\\s,&;}\\]\"']+)"
 +    );
-+    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]*)*");
++    // One character class for the whole dotted chain: the same text as eyJ[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]*)*, without a
++    // recursion per dot (a long chain overflowed the stack).
++    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_.-]*");
 +
 +    private LogRedactor() {}
 +

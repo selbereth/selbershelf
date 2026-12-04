@@ -13,6 +13,8 @@ object DebugLogRules {
   const val FLOOR_MS = 24L * 60 * 60 * 1000
   /** A line repeated more than this many times in a row is collapsed. */
   const val REPEAT_KEEP = 20
+  /** A line longer than this (after redaction) is cut: a console message can be megabytes (a whole device record) */
+  const val MAX_LINE_CHARS = 2000
   const val CAP_LINE = "log cap reached: today's file is full (40 MB), further lines of today are not written"
 
   data class LogFile(val name: String, val sizeBytes: Long, val lastModifiedMs: Long)
@@ -74,6 +76,14 @@ object DebugLogRules {
     }
     return delete
   }
+
+  /**
+   * Cuts a line to [MAX_LINE_CHARS]. Call it after [redact], never before: a cut in the middle of a token would leave the start of
+   * the token in the file, and redaction would no longer see its key.
+   */
+  fun bounded(line: String): String =
+    if (line.length <= MAX_LINE_CHARS) line
+    else line.substring(0, MAX_LINE_CHARS) + " ... (${line.length - MAX_LINE_CHARS} more chars)"
 
   // ---- Redaction -------------------------------------------------------------------------------------------------
 

@@ -16,6 +16,15 @@ export const HELLO_TIMEOUT_MS = 10000
 export const RETRY_DELAY_MS = 2000
 export const CLEANUP_TIMEOUT_MS = 60000
 
+/**
+ * The console line of a core event: its name only. The payload is never written: word and sentence events come several times a
+ * second (each console message costs the Android main thread a log write), a state carries the chapters, and deviceChanged carries
+ * the device record with the server tokens. The second argument is kept for the callers' shape and is not written.
+ */
+export function coreEventLogLine(event, _data) {
+  return '[core] event ' + event
+}
+
 export async function startUiClient({
   callCore,
   onCore,
@@ -30,7 +39,7 @@ export async function startUiClient({
   let mirror = false
   try {
     await onCore((event, data) => {
-      log('[core] event ' + event + ' ' + JSON.stringify(data))
+      log(coreEventLogLine(event, data))
       if (event === 'deviceChanged' && mirror && data?.deviceData) {
         commit('setDeviceData', data.deviceData)
         log('[core] mirror: device data set from core, lastServerConnectionConfigId ' + data.deviceData.lastServerConnectionConfigId)
