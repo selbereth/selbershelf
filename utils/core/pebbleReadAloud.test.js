@@ -67,14 +67,18 @@ function fakeEbook() {
  * One app process: the native side, the core's read-aloud and the core's pebble (the hub). `store` is the core's database, which is
  * what survives the app being gone: a second process on the same store is the app started again.
  */
-function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true } = {}) {
+function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true, holdImport = false } = {}) {
+  // holdImport: the native read of the old read-aloud data does not answer until `releaseImport()` (the start of the core waits for it)
+  let releaseImport = () => {}
+  const importHeld = holdImport ? new Promise((resolve) => { releaseImport = resolve }) : null
   const w = {
-    sent: [], calls: [], hangRestart: false, failRestart: false, ebook: fakeEbook(), clock,
+    sent: [], calls: [], hangRestart: false, failRestart: false, ebook: fakeEbook(), releaseImport: () => releaseImport(), clock,
     device: { ...DEVICE, ...(device || {}) }, // the device record: lastPlaybackSession is what the watch's audiobook is read from
     player: { live: false, loaded: false, idle: false, session: null }
   }
   const answer = async (connector, method, args) => {
     if (connector === 'system') return method === 'flags' ? { coreRead: true } : { connected: true }
+    if (connector === 'tts' && importHeld) await importHeld
     if (connector === 'readAloud') {
       w.calls.push(method)
       if (method === 'restart' && w.hangRestart) return new Promise(() => {})
@@ -265,6 +269,25 @@ const lastUsedTests = {
     await p2.ready()
     const s = await statusNow(p2)
     assert.equal(s.kind, KIND.EPUB, 'read-aloud was used last, before the kill')
+    assert.equal(s.state, STATE.PAUSED)
+  },
+
+  // The reported bug (3): the watch asks for the status while the app starts, before the core has read the saved read-aloud
+  // session (the start waits for the old native data). The status is then built without the session and showed the audiobook.
+  // The status waits for the restore: the read-aloud used last is shown, the same as once the app has started.
+  'last used: a status asked while the app starts waits for the saved read-aloud session (the audiobook is not shown instead)': async () => {
+    const store = new Map()
+    const p1 = process_({ store, clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p1.ready()
+    await audioPlaying(p1, BASE + 100)
+    await readAloudStarted(p1, BASE + 200)
+    await readAloudPaused(p1, BASE + 210)
+    const p2 = process_({ store, clock: { t: BASE + 400 }, device: { lastPlaybackSession: staleSession(BASE + 100) }, holdImport: true })
+    const asked = statusNow(p2) // the first answer of the started app: the start is not finished (the import is held)
+    await settle()
+    p2.w.releaseImport()
+    const s = await within(asked, 3000, 'the status')
+    assert.equal(s.kind, KIND.EPUB, 'the read-aloud used last is shown, not the audiobook')
     assert.equal(s.state, STATE.PAUSED)
   },
 

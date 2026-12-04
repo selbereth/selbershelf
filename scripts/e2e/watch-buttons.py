@@ -5,7 +5,7 @@ up (12) and down (13), and the status reply (0, hello), for read-aloud (EPUB) an
 
   a  playing, UI closed (no activity)
   b  paused
-  c  playing, the app swiped away from recents (UI opened, home, recents swipe; not force-stop)
+  c  playing, the app swiped away from recents (UI opened, home, recents swipe; not force-stop; read-aloud pauses, audiobook plays on)
   d  process gone (am force-stop), playing before
 
 and the swipe rerun: read-aloud, paused, swiped away, reopened, play.
@@ -629,9 +629,11 @@ def run_last_used(report, order):
     last_used_check(report, name, w, second, "paused, UI opened then sent home", PAUSED_STATE)
     buttons_check(report, name, w, second, "paused, UI closed", PAUSED_STATE)
     swipe_away(report, name)
-    last_used_check(report, name, w, second, "playing, swiped away", PLAYING_STATE)
-    buttons_check(report, name, w, second, "playing, swiped away", PLAYING_STATE)
-    last_used_check(report, name, w, second, "paused, swiped away", PAUSED_STATE)
+    # Swiping the app away pauses the read-aloud (it stops with its UI); the audiobook keeps playing
+    after_swipe = PAUSED_STATE if second == "epub" else PLAYING_STATE
+    last_used_check(report, name, w, second, "swiped away", after_swipe)
+    buttons_check(report, name, w, second, "swiped away, play/pause sent", after_swipe)
+    last_used_check(report, name, w, second, "swiped away, after play/pause", PAUSED_STATE if after_swipe == PLAYING_STATE else PLAYING_STATE)
     sh(f"am force-stop {PKG}")
     time.sleep(2)
     last_used_check(report, name, w, second, "paused, force-stopped", PAUSED_STATE)

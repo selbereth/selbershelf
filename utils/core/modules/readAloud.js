@@ -208,6 +208,8 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
   let legacyOn = false // start() read it: the device had the core on before the switch went (an upgrade, see start)
   let chapterPause = null // a chapter sleep armed while there is no session: the next session starts with it
   let queue = Promise.resolve() // every rule runs here, one after the other
+  // The start's import and restore (start): queued on `queue` only after the import, so `ready` waits for this too
+  let restored = Promise.resolve()
   let S = null // the session: the persisted fields, plus `handle`, `stream`, `sent`, `buffer` while it runs in this core
   let rate = 1 // the speed when there is no session (a session keeps its own)
   let streamSeq = 0 // numbers the native streams; kept in the record so a core restart does not reuse one
@@ -1766,18 +1768,19 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     bridge.on('readAloud', 'word', (d) => runQuiet(() => onWord(d || {})).catch(() => {}))
     if (db.onSignOut) db.onSignOut(() => run(signOutRule).catch(() => {}))
     // An upgrade from the switch: the core's data is the newest, so the old values are marked done without being read (markCoreOwned)
-    return runImport(() => gate.then(() => (legacyOn ? markCoreOwned({ db, now: now() }) : importNative())))
+    restored = runImport(() => gate.then(() => (legacyOn ? markCoreOwned({ db, now: now() }) : importNative())))
       .catch((e) => log('readAloud: import of the old data failed: ' + (e && e.message)))
       .then(() => run(restore))
       .catch((e) => log('readAloud: restore failed: ' + (e && e.message)))
+    return restored
       .then(() => run(previewAtStart))
       .catch((e) => log('readAloud: preview at start failed: ' + (e && e.message)))
   }
 
   return {
     start,
-    /** Resolves once the switch is known and the saved session (if any) is read */
-    ready: () => queue,
+    /** Resolves once the switch is known and the saved session (if any) is read (the start's import and restore included) */
+    ready: () => restored.then(() => queue),
     /** The saved place of this book when there is one, else from `req.cfi` or the start of the book */
     begin: (req) => run(() => begin(req || {})),
     /** A new session, from `req.cfi` or the start. Ignores a saved place */

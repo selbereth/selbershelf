@@ -272,6 +272,8 @@ private fun readBack(app: android.content.Context, id: String) {
     val o = JSONObject(session)
     Log.i("CoreDebug", "readBack session sentenceId=${o.opt("sentenceId")} cfi=${o.opt("cfi")} spine=${o.opt("spine")} percent=${o.opt("percent")} playing=${o.opt("playing")} savedAt=${o.opt("savedAt")} localLibraryItemId=${o.opt("localLibraryItemId")}")
   }
+  // The watch's last-use stamps (pebble.js): the audiobook's, and the read-aloud record's savedAt (the core's updatedAt on restore)
+  Log.i("CoreDebug", "readBack lastUse audiobook=${com.audiobookshelf.app.core.Store.get("lastUse", "audiobook")} nowMs=${System.currentTimeMillis()}")
   Log.i("CoreDebug", "readBack rate=${com.audiobookshelf.app.core.Store.get("readAloud", "rate")}")
   Log.i("CoreDebug", "readBack history=${com.audiobookshelf.app.core.Store.get("ebookHistory", id)?.take(400)}")
 }
