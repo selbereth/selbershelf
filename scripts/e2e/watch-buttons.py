@@ -592,6 +592,21 @@ def run_paragraphs(report):
 
 
 LAST_USED_ORDERS = [("audio", "epub"), ("epub", "audio")]  # the book started second is the one used last
+# The EPUB's place every run starts from. Read-aloud saves the place as it speaks, so without a reset repeated runs walk the book
+# forward until its last sentence, and a start there speaks one sentence and ends (the book is finished). Chapter 1, early in it.
+EPUB_START_CFI = "epubcfi(/6/2[c0]!/4/4,/1:0,/1:134)"
+
+
+def reset_epub_place(report, scenario):
+    """Puts the EPUB's saved place back at EPUB_START_CFI (the core's ebook.pageTurn, the same write the reader makes on a turn)
+    and checks it with the read-back. Each run that starts the EPUB from the watch calls this first."""
+    args = json.dumps({"localLibraryItemId": BOOK["epub"], "ebookLocation": EPUB_START_CFI, "ebookProgress": 0})
+    core("call", method="ebook.pageTurn", args=args, max=200)
+    time.sleep(3)
+    text, _ = read_back(BOOK["epub"])
+    progress = text.get("progress", "")
+    report.check(scenario, "EPUB place reset to the start of chapter 1", f"saved place {EPUB_START_CFI}",
+                 progress[:160] or "no progress row", EPUB_START_CFI in progress)
 
 
 def last_used_check(report, name, w, book, step, want):
@@ -661,6 +676,7 @@ def run_last_used(report, order):
     was used last). Then the status and the play/pause button are checked in each app state."""
     first, second = order
     name = f"last-{first}-then-{second}"
+    reset_epub_place(report, name)
     sh(f"am force-stop {PKG}")
     time.sleep(2)
     sh("logcat -c")
@@ -722,6 +738,8 @@ def main():
         sys.exit("--out is required")
     os.makedirs(args.out, exist_ok=True)
     report = Report(args.out)
+    if args.scenarios or args.swipe_rerun or args.last_used or args.paragraphs:
+        reset_epub_place(report, "epub-start")
     if args.scenarios:
         for item in args.scenarios.split(","):
             kind, state = item.split(":")
