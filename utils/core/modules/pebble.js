@@ -370,8 +370,9 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
     pebble: { send: (items) => pebble('pebble.send', { items }) }
   }
 
-  // The watch's audiobook commands are uses of it too: stamped when they succeed (the phone's event may come later, or not at all)
-  for (const name of ['playPause', 'pause', 'jump', 'seek', 'start']) {
+  // The watch's audiobook commands are uses of it too: stamped when they succeed (the phone's event may come later, or not at all).
+  // Not `pause`: the hub pauses the audiobook when read-aloud plays or starts (one thing owns playback), which is not the audiobook's use
+  for (const name of ['playPause', 'jump', 'seek', 'start']) {
     const primitive = native.audio[name]
     native.audio[name] = async (...args) => {
       const r = await primitive(...args)

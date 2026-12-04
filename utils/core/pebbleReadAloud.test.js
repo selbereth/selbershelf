@@ -83,6 +83,7 @@ function process_({ store = new Map(), clock = { t: BASE }, device = null, emitO
       w.calls.push(method)
       if (method === 'restart' && w.hangRestart) return new Promise(() => {})
       if (method === 'restart' && w.failRestart) throw new Error('native refused restart')
+      if (method === 'play' && w.hangPlay) return new Promise(() => {})
       return {}
     }
     if (connector === 'player') {
@@ -92,8 +93,10 @@ function process_({ store = new Map(), clock = { t: BASE }, device = null, emitO
       // The native player reports what it did, on the device clock, as the phone does (PlayerConnector.emitState)
       if (method === 'playPause' || method === 'pauseService' || method === 'playService') {
         const playing = method === 'playService' ? true : method === 'pauseService' ? false : !w.player.lazyPlaying
+        // As the phone reports it: a change of the playing state only (ExoPlayer's onIsPlayingChanged), not a repeated pause
+        const changed = w.player.lazyPlaying !== playing
         w.player.lazyPlaying = playing
-        if (emitOnPause) emit(playing ? 'playing' : 'paused')
+        if (emitOnPause && changed) emit(playing ? 'playing' : 'paused')
       }
       return {}
     }
@@ -307,6 +310,25 @@ const lastUsedTests = {
     const s = await statusNow(p2)
     assert.equal(s.kind, KIND.AUDIO, 'the audiobook was used last, before the kill')
     assert.equal(s.state, STATE.PAUSED)
+  },
+
+  // The reported bug (4): the watch's play on a paused read-aloud pauses the audiobook first (the hub: one thing owns playback). That
+  // pause is not a use of the audiobook: it was stamped as one, so a read-aloud that had not started yet (its play still pending)
+  // was outranked and the audiobook was shown while the read-aloud was the one used last.
+  'last used: a play on a paused read-aloud that has not started yet keeps the read-aloud shown (the audiobook pause is not a use)': async () => {
+    const p = process_({ clock: { t: BASE }, device: { lastPlaybackSession: staleSession(BASE + 100) } })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    await readAloudStarted(p, BASE + 200)
+    await readAloudPaused(p, BASE + 210)
+    const usedBefore = p.store.get('lastUse/audiobook').at
+    p.w.hangPlay = true // the read-aloud does not start (its native play is pending)
+    p.clock.t = BASE + 300
+    p.mod.run('handle', [{ [KEY.Command.id]: CMD.PLAY_PAUSE }]).catch(() => {}) // not awaited: the reply waits for the play
+    await settle()
+    assert.equal(p.store.get('lastUse/audiobook').at, usedBefore, 'the audiobook was not used by the watch play')
+    const s = await statusNow(p)
+    assert.equal(s.kind, KIND.EPUB, 'the read-aloud was used last, and it is not playing yet')
   },
 
   // The buttons act on the book that is shown: after the audiobook was paused last, play resumes the audiobook, not the read-aloud
