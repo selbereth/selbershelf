@@ -211,11 +211,19 @@ def start_book(w, kind):
     note = ""
     for attempt in range(3):
         w.send(CMD_BROWSE, wait=3, level=0, shelf=0, item=0)
-        listing = [a for a in w.send(CMD_BROWSE, wait=3, level=1, shelf=0, item=0) if 13 in a]
-        labels = (listing[-1][13] or "").split("\n") if listing else []
-        if TITLE[kind] not in labels:
+        # The book list is paged: browse item is the page's first row (5 rows a page, 30 rows at most), START's item is the absolute index
+        labels, index = [], None
+        for offset in range(0, 30, 5):
+            listing = [a for a in w.send(CMD_BROWSE, wait=3, level=1, shelf=0, item=offset) if 13 in a]
+            page_labels = (listing[-1][13] or "").split("\n") if listing else []
+            if not page_labels:
+                break
+            labels += page_labels
+            if TITLE[kind] in page_labels:
+                index = offset + page_labels.index(TITLE[kind])
+                break
+        if index is None:
             return None, f"{TITLE[kind]} not in the list {labels}"
-        index = labels.index(TITLE[kind])
         w.send(CMD_START, wait=4, shelf=0, item=index, format=255)
         status = None
         for _ in range(25):
