@@ -87,7 +87,7 @@ test('the watch has chapter skip: commands 10 and 11 are chapter starts; skip fo
   await hub.handle({ [KEY.Command.id]: CMD.CHAPTER_PREV }) // 25 s into "Two": back to its start
   await hub.handle({ [KEY.Command.id]: CMD.CHAPTER_NEXT }) // no chapter after "Two"
   const jumps = calls.filter((c) => c[0] === 'audio.jump')
-  assert.deepStrictEqual(jumps, [['audio.jump', true], ['audio.jump', false]], 'forward and back are the app jump, one each')
+  assert.deepStrictEqual(jumps, [['audio.jump', true, 1], ['audio.jump', false, 1]], 'forward and back are the app jump, one each')
   assert.deepStrictEqual(calls.filter((c) => c[0] === 'audio.seek'), [['audio.seek', 100]], 'the chapter command seeks to the chapter start, once')
   assert.ok(!calls.some((c) => c[0] === 'tts.skipChapter'), 'no read aloud when none is running')
 })

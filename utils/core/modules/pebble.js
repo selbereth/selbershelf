@@ -78,7 +78,7 @@ export function readAloudTts(readAloud, { db, deviceData }) {
     playPause: () => readAloud.playPause(),
     pause: () => readAloud.pause(),
     /** The watch skips paragraphs, as the native primitive does (TtsPrimitives.skip) */
-    skip: (forward) => readAloud.skip('paragraph', forward ? 1 : -1),
+    skip: (forward, count = 1) => readAloud.skip('paragraph', (forward ? 1 : -1) * Math.max(1, Math.trunc(count) || 1)),
     /** The chapter start the hub asked for (commands 10 and 11): the session's own skip, which knows the EPUB's chapters */
     skipChapter: (forward) => readAloud.skipChapter(forward ? 1 : -1),
     setRate: (rate) => readAloud.setRate(rate),
@@ -287,9 +287,9 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
         return loadLast()
       },
       pause: () => player('pauseService'),
-      async jump(forward) {
+      async jump(forward, count = 1) {
         const s = await playerState()
-        if (s.live && s.loaded) await player('jump', { forward: !!forward })
+        if (s.live && s.loaded) await player('jump', { forward: !!forward, count: Math.max(1, Math.trunc(count) || 1) })
       },
       /**
        * The seek the hub asks for (a chapter start, in seconds): the core's seek plan (player.js seekPlan: the clamp and the track)
@@ -341,7 +341,7 @@ export function pebbleModule(bridge, { api, server, db, readAloud = null, log = 
       skipChapter: viaCore((forward) => ttsCore.skipChapter(forward), (forward) => pebble('tts.skipChapter', { forward })),
       playPause: viaCore(() => ttsCore.playPause(), () => pebble('tts.playPause')),
       pause: viaCore(() => ttsCore.pause(), () => pebble('tts.pause')),
-      skip: viaCore((forward) => ttsCore.skip(forward), (forward) => pebble('tts.skip', { forward })),
+      skip: viaCore((forward, count) => ttsCore.skip(forward, count), (forward, count) => pebble('tts.skip', { forward, count })),
       setRate: viaCore((rate) => ttsCore.setRate(rate), (rate) => pebble('tts.setRate', { rate })),
       resume: viaCore((session) => ttsCore.resume(session), (session) => pebble('tts.resume', { session })),
       startNew: viaCore((args) => ttsCore.startNew(args), (args) => pebble('tts.startNew', args))

@@ -117,10 +117,10 @@ class AudioPrimitives(private val context: Context) {
     return startAudio(service, last.displayTitle ?: "", localItem, last.localEpisodeId, last.libraryItemId, last.episodeId, last.serverConnectionConfigId)
   }
 
-  suspend fun jump(forward: Boolean) {
+  suspend fun jump(forward: Boolean, count: Int = 1) {
     val service = player()
     if (service == null || !service.hasBook()) return // nothing is loaded: skipping has no meaning
-    withContext(Dispatchers.Main) { if (forward) service.jumpForward() else service.jumpBackward() }
+    withContext(Dispatchers.Main) { if (forward) service.jumpForward(count) else service.jumpBackward(count) }
   }
 
   /** To [seconds] into the book: what a chapter skip ends in (the hub works out where the chapters are) */

@@ -1092,12 +1092,13 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     currentPlayer.seekToNext()
   }
 
-  fun jumpForward() {
-    seekForward(deviceSettings.jumpForwardTimeMs)
+  /** [times] jumps in one seek (fast taps on the watch): the same place as [times] jumps made one after another */
+  fun jumpForward(times: Int = 1) {
+    seekForward(deviceSettings.jumpForwardTimeMs * times.coerceAtLeast(1))
   }
 
-  fun jumpBackward() {
-    seekBackward(deviceSettings.jumpBackwardsTimeMs)
+  fun jumpBackward(times: Int = 1) {
+    seekBackward(deviceSettings.jumpBackwardsTimeMs * times.coerceAtLeast(1))
   }
 
   fun seekForward(amount: Long) {

@@ -36,7 +36,7 @@ class PebblePrimitives(private val context: Context) {
     "audio.state" -> audio.state()
     "audio.playPause" -> audio.playPause()
     "audio.pause" -> audio.pause()
-    "audio.jump" -> audio.jump(input.optBoolean("forward"))
+    "audio.jump" -> audio.jump(input.optBoolean("forward"), input.optInt("count", 1))
     "audio.seek" -> audio.seek(input.optDouble("seconds", 0.0))
     "audio.setSpeed" -> audio.setSpeed(input.optDouble("speed", 1.0).toFloat())
     "audio.start" -> audio.start(input.optString("libraryItemId").ifEmpty { null }, input.optString("localLibraryItemId").ifEmpty { null })
