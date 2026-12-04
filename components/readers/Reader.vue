@@ -389,7 +389,7 @@ export default {
       this.$refs.readerComponent?.goToHistory?.(cfi)
     },
     historyIcon(name) {
-      return name === 'Start' ? 'play_circle' : name === 'Stop' ? 'pause_circle' : 'commit'
+      return name === 'Start' ? 'play_circle' : name === 'Stop' ? 'pause_circle' : name === 'Finished' ? 'check_circle' : 'commit'
     },
     clickTtsBtn() {
       this.hideToolbar()

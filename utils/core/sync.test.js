@@ -74,8 +74,24 @@ const tests = {
     await t.sync.syncLocalSessionsWithServer()
     const patch = t.requests.find((r) => r.method === 'PATCH')
     assert.strictEqual(patch.url, 'https://s/api/me/progress/li-a')
-    assert.deepStrictEqual(JSON.parse(patch.body), { ebookLocation: 'y', ebookProgress: 0.3, lastUpdate: 100, isFinished: false })
+    assert.deepStrictEqual(JSON.parse(patch.body), { ebookLocation: 'y', ebookProgress: 0.3, lastUpdate: 100 }, 'no finished flag without a restart: a server finished flag is not cleared')
     assert.strictEqual(t.get('localMediaProgress', 'a').ebookLocation, 'y')
+  },
+  async 'a restart of a finished book (not yet on the server) is patched with isFinished false, and the marker is cleared'() {
+    const t = setup((a) => ok(a.method === 'PATCH' ? {} : { mediaProgress: [{ libraryItemId: 'li-a', episodeId: null, lastUpdate: 50, isFinished: true, ebookLocation: 'old-end' }] }))
+    t.put('localMediaProgress', 'a', lmp('a', { ebookLocation: 'start', ebookProgress: 0, lastUpdate: 100, isFinished: false }))
+    t.put('finishRestart', 'li-a', { at: 100 })
+    await t.sync.syncLocalSessionsWithServer()
+    const patch = t.requests.find((r) => r.method === 'PATCH')
+    assert.deepStrictEqual(JSON.parse(patch.body), { ebookLocation: 'start', ebookProgress: 0, lastUpdate: 100, isFinished: false })
+    assert.strictEqual(t.get('finishRestart', 'li-a'), null, 'the server took the restart: the marker is cleared')
+  },
+  async 'a restart the server did not take (the PATCH fails) keeps its marker'() {
+    const t = setup((a) => a.method === 'PATCH' ? { status: 500, headers: {}, body: '{}' } : ok({ mediaProgress: [{ libraryItemId: 'li-a', episodeId: null, lastUpdate: 50, isFinished: true, ebookLocation: 'old-end' }] }))
+    t.put('localMediaProgress', 'a', lmp('a', { ebookLocation: 'start', ebookProgress: 0, lastUpdate: 100, isFinished: false }))
+    t.put('finishRestart', 'li-a', { at: 100 })
+    await t.sync.syncLocalSessionsWithServer()
+    assert.deepStrictEqual(t.get('finishRestart', 'li-a'), { at: 100 })
   },
   async 'saved sessions: sent, results logged as events, removed; other servers kept'() {
     const sess = (id, extra) => ({ id, userId: 'u', libraryItemId: 'li-' + id, episodeId: null, displayTitle: 'T' + id, serverConnectionConfigId: 'c1', currentTime: 7, ...extra })

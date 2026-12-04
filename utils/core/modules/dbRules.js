@@ -15,6 +15,8 @@ export const COLLECTIONS = {
   readAloud: 'readAloud', // the core's record of the read-aloud session (readAloud.js), not read by Kotlin
   lastUse: 'lastUse', // when the audiobook was last used (ms, the device clock), kept by pebble.js; the read-aloud's is its own (readAloud.js)
   ebookHistory: 'ebookHistory', // the reading history of an ebook: read-aloud started and stopped (readAloud.js), keyed by the item id
+  serverPlaceHold: 'serverPlaceHold', // a read-aloud that started without the server's place: held until the server answers (serverPlace.js), keyed by the item id
+  finishRestart: 'finishRestart', // a finished book started again on this device, the server not yet told (serverPlace.js restartOf), keyed by the item id
   log: 'log',
   downloadItems: 'downloadItems' // Android's live download queue: Kotlin DownloadItemManager writes it, downloads.js checks it
 }

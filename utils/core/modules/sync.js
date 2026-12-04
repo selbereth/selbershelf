@@ -3,6 +3,7 @@
  * sendSyncLocalSessions, and AbsDatabase.syncLocalSessionsWithServer). Served as `sync.syncLocalSessionsWithServer` -> {} or {error}.
  */
 import * as rules from './dbRules'
+import { isHeld, restartOf, clearRestart } from './serverPlace'
 
 const C = rules.COLLECTIONS
 
@@ -39,6 +40,8 @@ export function syncModule(bridge, { log = console.log, db, api }) {
         if (!same(server.currentTime, local.currentTime)) logs.push(`Updated currentTime from ${local.currentTime} to ${server.currentTime}`)
         if (!same(server.isFinished, local.isFinished)) logs.push(`Updated isFinished from ${local.isFinished} to ${server.isFinished}`)
         if (!same(server.ebookProgress, local.ebookProgress)) logs.push(`Updated ebookProgress from ${local.ebookProgress} to ${server.ebookProgress}`)
+        // The server's progress is newer than the device's restart (or than the device's place): the restart is superseded
+        if (await restartOf(db, local.libraryItemId)) await clearRestart(db, local.libraryItemId)
         if (logs.length) log(`sync: Server progress for item "${rules.mediaItemIdOf(server)}" is more recent than local (server lastUpdate=${server.lastUpdate}, local lastUpdate=${local.lastUpdate}). ${logs.join(', ')}`)
         await db.serial(async () => {
           if (logs.length) await db.addSyncEvent(server, 'Sync on server connection')
@@ -47,10 +50,21 @@ export function syncModule(bridge, { log = console.log, db, api }) {
         })
         updated++
       } else if (local.lastUpdate > server.lastUpdate && local.ebookLocation != null && local.ebookLocation !== server.ebookLocation) {
-        log(`sync: Local progress for ebook item "${rules.mediaItemIdOf(server)}" is more recent than the server's, sending ebook progress`)
-        // isFinished goes too: a restarted finished book is not finished on the server (the restart is newer, see readAloud.js restartedFinished)
-        const r = await call(config, { method: 'PATCH', endpoint: '/api/me/progress/' + local.libraryItemId, payload: { ebookLocation: local.ebookLocation, ebookProgress: local.ebookProgress, lastUpdate: local.lastUpdate, isFinished: local.isFinished } })
-        if (!r.error) log(`sync: Updated server ebook progress for item "${rules.mediaItemIdOf(server)}"`)
+        if (await isHeld(db, local.libraryItemId)) {
+          // The server's place is not known yet (a read-aloud started without it, serverPlace.js): the device's place is not sent
+          log(`sync: ebook place of item "${rules.mediaItemIdOf(server)}" is held until the server's place is known, not sent`)
+        } else {
+          log(`sync: Local progress for ebook item "${rules.mediaItemIdOf(server)}" is more recent than the server's, sending ebook progress`)
+          // A restart of a finished book that the server has not taken yet (readAloud.js restartedFinished) goes with the place: isFinished false
+          const restart = await restartOf(db, local.libraryItemId)
+          const payload = { ebookLocation: local.ebookLocation, ebookProgress: local.ebookProgress, lastUpdate: local.lastUpdate }
+          if (restart) payload.isFinished = false
+          const r = await call(config, { method: 'PATCH', endpoint: '/api/me/progress/' + local.libraryItemId, payload })
+          if (!r.error) {
+            log(`sync: Updated server ebook progress for item "${rules.mediaItemIdOf(server)}"`)
+            if (restart) await clearRestart(db, local.libraryItemId)
+          }
+        }
       } else {
         upToDate++
       }

@@ -231,7 +231,7 @@ test('start: one format starts at once; two formats answer with the choice; the 
   sent.length = 0
   await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
   const start = calls.find((c) => c[0] === 'tts.startNew')
-  assert.deepStrictEqual(start[1], { libraryItemId: 'b', localLibraryItemId: null, title: 'Book B\nwith a very long title that does not fit the watch', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 0, finished: false })
+  assert.deepStrictEqual(start[1], { libraryItemId: 'b', localLibraryItemId: null, title: 'Book B\nwith a very long title that does not fit the watch', cfi: 'epubcfi(/6/4)', progress: 25, lastUpdate: 0, finished: false, serverKnown: true })
   assert.deepStrictEqual(sent.map((m) => m.State), [STATE.LOADING, STATE.PLAYING])
 })
 
@@ -306,6 +306,26 @@ test('offline, a downloaded book never read on the device starts from the beginn
   assert.strictEqual(start.length, 1)
   assert.strictEqual(start[0][1].localLibraryItemId, 'local_b')
   assert.strictEqual(start[0][1].cfi, '')
+})
+
+test('offline start of a downloaded book: read-aloud starts from the device place with serverKnown false, and the audiobook is paused only after it starts', async () => {
+  sent.length = 0
+  const { native, calls, state } = fakeNative()
+  const get = native.api.get
+  native.api.get = async (path) => (path.startsWith('/api/me/progress/') ? OFFLINE : get(path))
+  native.local.books = async () => [{ id: 'local_b', libraryItemId: 'b', title: 'Book B', hasAudio: false, hasEpub: true }]
+  native.local.ebookProgress = async () => ({ ebookLocation: 'epubcfi(/6/4)', ebookProgress: 0.25, lastUpdate: 10 })
+  state.audio.playing = true
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }))
+  sent.length = 0
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 1, [KEY.ArgItem.id]: 0, [KEY.ArgFormat.id]: 0 }))
+  const start = readAloudOf(calls)
+  assert.strictEqual(start.length, 1)
+  assert.strictEqual(start[0][1].cfi, 'epubcfi(/6/4)', 'starts from the device place')
+  assert.strictEqual(start[0][1].serverKnown, false, 'the server did not answer: the core holds the place')
+  assert.deepStrictEqual(calls.map((c) => c[0]).filter((n) => n === 'audio.pause' || n === 'tts.startNew'), ['tts.startNew', 'audio.pause'])
+  assert.strictEqual(sent[0].State, STATE.LOADING)
 })
 
 test('a book that is gone, and a hello right after opening, are answered sensibly', async () => {

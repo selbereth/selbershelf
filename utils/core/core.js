@@ -22,6 +22,7 @@ import { ebookPlaceModule } from './modules/ebookPlace'
 import { castModule } from './modules/cast'
 import { oldDataModule } from './modules/oldData'
 import { readAloudModule } from './modules/readAloud'
+import { serverPlaceModule } from './modules/serverPlace'
 
 /**
  * `loadEbook()` gives the EPUB factory (modules/ebookSentences.js). The Android page loads it as a separate bundle the first
@@ -114,8 +115,11 @@ export function createCore(transport, { log = console.log, now = () => Date.now(
     }
   }
   // Read-aloud owned by the core (slice S3a): reads the switch coreRead (default off). Nothing runs until it is on
-  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log, emitToUi: (event, data) => emitToUi(event, data), tts: { sentenceDone: (nextSpine) => tts.sentenceDone(nextSpine), resetChapter: () => tts.resetChapter(), sleep: (op, args) => tts.sleep(op, args) } })
+  // The server's place of a read-aloud that started without it (serverPlace.js): held, asked, decided by readAloud. Its pushes are refused until then
+  const serverPlace = serverPlaceModule(bridge, { db, progress, now, log, ready: () => readAloud.ready(), enabled: () => readAloud.enabled() })
+  const readAloud = readAloudModule(bridge, { db, progress, ebook, now, log, emitToUi: (event, data) => emitToUi(event, data), tts: { sentenceDone: (nextSpine) => tts.sentenceDone(nextSpine), resetChapter: () => tts.resetChapter(), sleep: (op, args) => tts.sleep(op, args) }, serverPlace })
   readAloud.start()
+  serverPlace.start()
   // The Pebble watch logic (Phase 7): runs only when native calls `pebble` / `run` (switch corePebble on, or coreRead on: the watch's
   // read-aloud is then the core's). Made after readAloud: with coreRead on its tts primitives are the readAloud session's
   const pebble = pebbleModule(bridge, { api, server, db, readAloud, log })

@@ -5,7 +5,7 @@
  */
 export const MAX_EVENTS = 100
 
-export const EVENT = { START: 'Start', STOP: 'Stop', JUMP: 'Jump' }
+export const EVENT = { START: 'Start', STOP: 'Stop', JUMP: 'Jump', FINISHED: 'Finished' } // Finished: a finished book started again, its old end
 
 const key = (itemId) => `ebookHistory-${itemId}`
 

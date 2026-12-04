@@ -8,6 +8,10 @@ import assert from 'node:assert'
 import { createBridge } from './bridge'
 import { pebbleModule } from './modules/pebble'
 import { readAloudModule } from './modules/readAloud'
+import { serverPlaceModule, isFurther } from './modules/serverPlace'
+import { progressModule } from './modules/progress'
+import { syncModule } from './modules/sync'
+import { localMediaProgressId } from './modules/dbRules'
 import { ebookSentencesModule } from './modules/ebookSentences'
 import { EpubCFI } from 'epubjs'
 import { realEpubBook, realCfi, realSentence } from './testing/realEpub'
@@ -70,13 +74,15 @@ function fakeEbook() {
  * One app process: the native side, the core's read-aloud and the core's pebble (the hub). `store` is the core's database, which is
  * what survives the app being gone: a second process on the same store is the app started again.
  */
-function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true, holdImport = false, ebook = null, api: apiOver = null, connected = true, libraryId = null, localBooks = [] } = {}) {
+function process_({ store = new Map(), clock = { t: BASE }, device = null, emitOnPause = true, holdImport = false, ebook = null, api: apiOver = null, live = null, connected = true, libraryId = null, localBooks = [] } = {}) {
+  if (live) apiOver = live.api
   // holdImport: the native read of the old read-aloud data does not answer until `releaseImport()` (the start of the core waits for it)
   let releaseImport = () => {}
   const importHeld = holdImport ? new Promise((resolve) => { releaseImport = resolve }) : null
   const w = {
     sent: [], calls: [], restarts: [], connected, hangRestart: false, failRestart: false, ebook: ebook || fakeEbook(), releaseImport: () => releaseImport(), clock,
     device: { ...DEVICE, ...(device || {}) }, // the device record: lastPlaybackSession is what the watch's audiobook is read from
+    ui: [],
     player: { live: false, loaded: false, idle: false, session: null }
   }
   const answer = async (connector, method, args) => {
@@ -137,15 +143,33 @@ function process_({ store = new Map(), clock = { t: BASE }, device = null, emitO
     methods: {
       getDeviceData: async () => w.device,
       getLocalLibraryItem: async () => ({}),
-      updateLocalEbookProgress: async (a) => ({ localMediaProgress: { id: a.localLibraryItemId, ebookLocation: a.ebookLocation, ebookProgress: a.ebookProgress, lastUpdate: 1 } })
+      // the restart of a finished book (readAloud.js restartedFinished): the device's row is unfinished
+      setLocalMediaProgressFinished: async ({ localLibraryItemId, isFinished }) => {
+        const key = 'localMediaProgress/' + localMediaProgressId(localLibraryItemId, null)
+        const row = { ...(store.get(key) || {}), isFinished, progress: isFinished ? 1 : 0, lastUpdate: clock.t }
+        store.set(key, row)
+        return { localMediaProgress: row }
+      },
+      // the device's progress row is kept (the decision of a held place reads it back)
+      updateLocalEbookProgress: async (a) => {
+        const key = 'localMediaProgress/' + localMediaProgressId(a.localLibraryItemId, null)
+        const prev = store.get(key) || {}
+        const row = { ...prev, id: localMediaProgressId(a.localLibraryItemId, null), libraryItemId: prev.libraryItemId || 'li1', ebookLocation: a.ebookLocation, ebookProgress: a.ebookProgress, lastUpdate: clock.t, serverConnectionConfigId: prev.serverConnectionConfigId || 'cfg-1' }
+        store.set(key, row)
+        return { localMediaProgress: row }
+      }
     }
   }
   const timers = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t }
-  const readAloud = readAloudModule(bridge, { db, progress: { updateMedia: async () => ({}) }, ebook: w.ebook, now: () => clock.t, log: () => {}, setTimer: timers, clearTimer: clearTimeout, tts: null, emitToUi: () => {} })
-  readAloud.start()
   const api = apiOver || { resolveServer: async () => null, request: async () => ({ error: 'offline' }) }
+  const progress = progressModule(bridge, { api, db })
+  // The held place (serverPlace.js) as the core wires it: the real progress module, and readAloud decides the answer
+  const serverPlace = serverPlaceModule(bridge, { db, progress, now: () => clock.t, log: () => {}, setTimer: timers, clearTimer: clearTimeout, ready: () => readAloud.ready(), enabled: () => readAloud.enabled() })
+  const readAloud = readAloudModule(bridge, { db, progress, ebook: w.ebook, now: () => clock.t, log: () => {}, setTimer: timers, clearTimer: clearTimeout, tts: null, emitToUi: (event, data) => { w.ui.push({ event, data }) }, serverPlace })
+  readAloud.start()
+  serverPlace.start()
   const mod = pebbleModule(bridge, { api, server: {}, db, readAloud, log: () => {}, sleep: async () => {}, applyWaitMs: 50, now: () => clock.t })
-  return { w, bridge, mod, readAloud, store, clock, ready: async () => { await readAloud.ready(); await settle() }, emit: (reason) => emit(reason) }
+  return { w, bridge, mod, readAloud, serverPlace, progress, db, api, store, clock, ready: async () => { await readAloud.ready(); await settle() }, emit: (reason) => emit(reason) }
 }
 
 /** The watch's command, as the native side hands it to the core (`run` is the entry point the core serves) */
@@ -167,6 +191,35 @@ function serverApi(progress) {
     request: async ({ endpoint }) => routes[endpoint] || NOT_FOUND
   }
 }
+/**
+ * A server that can be down, and whose answers can change while the test runs: its progress for li1 (`progress`), its /api/me
+ * (`me`), and every PATCH it gets (`patches`). `down` makes every request fail as a connection error (no status).
+ */
+function liveServer({ progress = NOT_FOUND, down = false } = {}) {
+  const s = { progress, down, me: { mediaProgress: [] }, patches: [], calls: [] }
+  s.api = {
+    resolveServer: async () => ({ address: 'http://a', token: 't', serverConnectionConfigId: 'cfg-1' }),
+    request: async ({ method = 'GET', endpoint, payload }) => {
+      s.calls.push(method + ' ' + endpoint)
+      if (s.down) return { error: 'offline' }
+      if (method === 'PATCH') {
+        s.patches.push({ endpoint, payload })
+        return {}
+      }
+      const routes = { '/api/libraries': LIBRARY, '/api/libraries/lib1/personalized?minified=1': SHELVES, '/api/me': s.me, '/api/me/progress/li1': s.progress }
+      return routes[endpoint] || NOT_FOUND
+    }
+  }
+  return s
+}
+/** The server's place-holding answer for li1 that is further than the device's (a real book position) */
+const FURTHER = { ebookLocation: realCfi(1, 10), ebookProgress: 0.3, lastUpdate: BASE + 500, currentTime: 0 }
+/** The device's own place of the downloaded book d1, saved before the start */
+const DEVICE_PLACE = { id: localMediaProgressId('d1', null), libraryItemId: 'li1', localLibraryItemId: 'd1', ebookLocation: realCfi(0, 3), ebookProgress: 0.01, lastUpdate: BASE - 100, serverConnectionConfigId: 'cfg-1' }
+const placesPushed = (live) => live.patches.filter((p) => p.payload && Object.prototype.hasOwnProperty.call(p.payload, 'ebookLocation'))
+/** The network says the phone is connected again (the core's system/network event) */
+const reconnect = (p) => p.bridge.handleEvent('system', 'network', JSON.stringify({ connected: true, metered: false }), p.clock.t)
+
 /** The EPUB the watch opens: the real handle (ebookSentences.js) over the stand-in book, with the saved place the core asks for */
 const realBook = () => ({
   open: async (args, opts = {}) => ebookSentencesModule(null, { api: null }).handleOf(realEpubBook(), { savedLocations: opts.savedLocations || null, compareCfi: (a, b) => new EpubCFI().compare(a, b) })
@@ -585,7 +638,312 @@ const tests = {
   }
 }
 
+// ---- a read-aloud that starts without the server's place: it starts at once, and the place is held until the server answers ----
+const HOLD = 'serverPlaceHold/li1'
+/** The phone's start of the book with the server's place not known (the screen's start, requestOf: serverPlaceKnown false) */
+const phoneStart = (p, cfi = realCfi(0, 3)) => p.readAloud.startFresh({ localLibraryItemId: 'd1', libraryItemId: 'li1', serverConnectionConfigId: 'cfg-1', title: 'Dune', cfi, keepProgress: true, serverPlaceKnown: false })
+const deviceStore = () => new Map([['localMediaProgress/d1', DEVICE_PLACE]])
+const historyOf = (p) => (p.store.get('ebookHistory/li1') || { events: [] }).events
+
+Object.assign(tests, {
+  'offline watch start of a downloaded book: reads at once from the device place, holds the server place, and is paused at the server place when it is further': async () => {
+    const live = liveServer()
+    const p = process_({ ebook: realBook(), live, localBooks: [LOCAL_EPUB], store: deviceStore() })
+    await p.ready()
+    await watchBrowse(p) // the shelves are loaded while online
+    live.down = true
+    await watchStart(p, 1, 0)
+    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, lastStatus(p.w).title)
+    assert.equal(p.readAloud.state().cfi, realCfi(0, 3), 'starts from the device place')
+    assert.equal(p.readAloud.state().restored, false, 'reading now')
+    assert.ok(p.store.has(HOLD), 'the server place is held')
+    assert.equal(placesPushed(live).length, 0, 'no place is sent while held')
+    live.down = false
+    live.progress = FURTHER
+    p.clock.t = BASE + 1000 // the move is the read-aloud's latest use (the watch shows the last one used)
+    await reconnect(p)
+    await settle()
+    const s = p.readAloud.state()
+    assert.equal(s.cfi, realCfi(1, 10), 'moved to the server place')
+    assert.equal(s.restored, true, 'paused there')
+    assert.equal(s.playing, false)
+    assert.ok(!p.store.has(HOLD), 'the hold is released')
+    assert.ok(historyOf(p).some((e) => e.cfi === realCfi(0, 3) && e.name === 'Stop'), 'the device place is in the reading history')
+    assert.equal(placesPushed(live).length, 0, 'the server place is not written back')
+    assert.ok(p.w.ui.some((u) => u.event === 'readAloudNotice'), 'the user is told')
+    const st = await statusNow(p)
+    assert.equal(st.state, STATE.PAUSED, 'the watch shows it paused')
+    assert.equal(st.kind, KIND.EPUB)
+  },
+
+  'offline start, the server answers no place (404): the hold ends and the session carries on, the device place is sent': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    assert.ok(p.store.has(HOLD))
+    live.down = false
+    live.progress = NOT_FOUND
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD), 'released')
+    assert.equal(p.readAloud.state().restored, false, 'carries on')
+    assert.equal(p.readAloud.state().cfi, realCfi(0, 3))
+    assert.equal(placesPushed(live).length, 1, 'the device place is sent as usual')
+    assert.equal(placesPushed(live)[0].payload.ebookLocation, realCfi(0, 3))
+  },
+
+  'offline start, the server place is behind the device: not moved to, carries on, the device place is sent': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    live.down = false
+    live.progress = { ebookLocation: realCfi(0, 1), ebookProgress: 0.01, lastUpdate: BASE - 500 }
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD))
+    assert.equal(p.readAloud.state().restored, false)
+    assert.equal(p.readAloud.state().cfi, realCfi(0, 3), 'not moved back')
+    assert.equal(placesPushed(live).length, 1)
+    assert.equal(placesPushed(live)[0].payload.ebookLocation, realCfi(0, 3), 'the device place is what is sent')
+  },
+
+  'offline start, the app restarts while held: the held place is still decided, and the moved place is paused after the restart': async () => {
+    const first = process_({ ebook: realBook(), live: liveServer({ down: true }), store: deviceStore() })
+    await first.ready()
+    await phoneStart(first)
+    assert.ok(first.store.has(HOLD), 'held before the app is gone')
+    const live = liveServer({ progress: FURTHER })
+    const second = process_({ ebook: realBook(), live, store: first.store, clock: first.clock })
+    await second.ready()
+    await settle()
+    assert.ok(!second.store.has(HOLD), 'the held place was decided after the restart')
+    assert.equal(second.readAloud.state().cfi, realCfi(1, 10))
+    assert.equal(second.readAloud.state().restored, true, 'paused at the server place')
+    assert.equal(placesPushed(live).length, 0)
+  },
+
+  'offline start, reconnect while held: the device place is not sent by sync either, nor by a page turn': async () => {
+    const live = liveServer({ progress: { error: 'slow' } }) // /api/me answers, the place does not
+    live.me = { mediaProgress: [{ libraryItemId: 'li1', lastUpdate: BASE - 900, ebookLocation: realCfi(0, 0), ebookProgress: 0 }] }
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    const sync = syncModule(p.bridge, { log: () => {}, db: p.db, api: p.api })
+    await sync.syncLocalMediaProgress({ id: 'cfg-1', name: 'server', address: 'http://a', token: 't' })
+    assert.ok(live.calls.includes('GET /api/me'), 'sync asked the server')
+    assert.equal(placesPushed(live).length, 0, 'sync did not send the held place')
+    const r = await p.progress.updateMedia({ libraryItemId: 'li1', updatePayload: { ebookLocation: realCfi(0, 9), lastUpdate: BASE } })
+    assert.ok(r.error, 'a page turn of a held place is refused')
+    assert.equal(placesPushed(live).length, 0)
+    // The audiobook's progress of the same item is not the place: it is sent as before
+    const a = await p.progress.updateMedia({ libraryItemId: 'li1', updatePayload: { currentTime: 42 } })
+    assert.ok(!a.error)
+    assert.equal(live.patches.filter((x) => x.payload.currentTime === 42).length, 1)
+  },
+
+  'a server that does not answer keeps the hold until it does': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    await reconnect(p)
+    await settle()
+    assert.ok(p.store.has(HOLD), 'still held while the server does not answer')
+    assert.equal(placesPushed(live).length, 0)
+    live.down = false
+    live.progress = FURTHER
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD))
+    assert.equal(p.readAloud.state().restored, true)
+  },
+
+  'server place arrives while paused: moved to it, and it stays paused there': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    await readAloudPaused(p, BASE + 10)
+    const restarts = p.w.restarts.length
+    live.down = false
+    live.progress = FURTHER
+    await reconnect(p)
+    await settle()
+    assert.equal(p.readAloud.state().cfi, realCfi(1, 10))
+    assert.equal(p.readAloud.state().restored, true)
+    assert.equal(p.readAloud.state().playing, false)
+    assert.equal(p.w.restarts.length, restarts, 'nothing is spoken on its own')
+    assert.ok(p.w.calls.includes('stop'), 'the queue was dropped')
+  },
+
+  'read-aloud stopped while held: the server place is further, so the device place goes to the history and the device place moves': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    await p.readAloud.stop()
+    assert.equal(p.readAloud.state().active, false)
+    assert.ok(p.store.has(HOLD), 'the hold outlives the stop')
+    live.down = false
+    live.progress = FURTHER
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD))
+    assert.ok(historyOf(p).some((e) => e.cfi === realCfi(0, 3)), 'the place it stopped at is in the history')
+    assert.equal(p.store.get('localMediaProgress/d1').ebookLocation, realCfi(1, 10), 'the device place is the server place')
+  },
+
+  'a finished book on the server: its place is not moved to, the hold ends and the session carries on': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    live.down = false
+    live.progress = { ...FURTHER, isFinished: true }
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD))
+    assert.equal(p.readAloud.state().restored, false, 'not paused at the end of the book')
+    assert.equal(p.readAloud.state().cfi, realCfi(0, 3))
+  },
+
+  'a start that already has the server place holds nothing': async () => {
+    const live = liveServer()
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await p.readAloud.startFresh({ localLibraryItemId: 'd1', libraryItemId: 'li1', serverConnectionConfigId: 'cfg-1', title: 'Dune', cfi: realCfi(0, 3), keepProgress: true, serverPlaceKnown: true })
+    await settle()
+    assert.ok(!p.store.has(HOLD))
+  },
+
+  'the audiobook is untouched: no place is held, and its progress is sent as before': async () => {
+    const live = liveServer()
+    const p = process_({ ebook: realBook(), live })
+    await p.ready()
+    await audioPlaying(p, BASE + 100)
+    assert.ok(![...p.store.keys()].some((k) => k.startsWith('serverPlaceHold/')), 'nothing held')
+    const r = await p.progress.updateMedia({ libraryItemId: 'li-a', updatePayload: { currentTime: 12 } })
+    assert.ok(!r.error, 'the audiobook progress is sent (the server is answered as before)')
+    assert.ok(!live.calls.some((c) => c.includes('/api/me/progress/li-a') && c.startsWith('GET')), 'no place is asked for the audiobook')
+  },
+
+  'a book is further when its place is later in the book (spine first, then the place inside it)': async () => {
+    const handle = ebookSentencesModule(null, { api: null }).handleOf(realEpubBook(), { compareCfi: (a, b) => new EpubCFI().compare(a, b) })
+    assert.ok(isFurther(handle, realCfi(1, 10), realCfi(0, 3)), 'a later spine item')
+    assert.ok(!isFurther(handle, realCfi(0, 3), realCfi(1, 10)), 'an earlier spine item')
+    assert.ok(isFurther(handle, realCfi(0, 10), realCfi(0, 3)), 'later in the same item')
+    assert.ok(!isFurther(handle, realCfi(0, 3), realCfi(0, 3)), 'the same place')
+    assert.ok(isFurther(handle, realCfi(0, 3), null), 'no place of the listener: any place is further')
+    assert.ok(!isFurther(handle, 'not a cfi', realCfi(0, 3)))
+  }
+})
+
 let failed = 0
+// --- a finished book started again (the restart is kept until the server takes it), and the server answers later ---
+const FINISHED_DEVICE = (lastUpdate = BASE - 100) => new Map([['localMediaProgress/d1', { ...DEVICE_PLACE, ebookLocation: realCfi(1, 10), ebookProgress: 1, isFinished: true, lastUpdate }]])
+const RESTART = 'finishRestart/li1'
+const isFinishedPatches = (live) => live.patches.filter((x) => x.payload && Object.prototype.hasOwnProperty.call(x.payload, 'isFinished'))
+
+Object.assign(tests, {
+  'offline restart of a finished book: the restart is kept, and when the server says it is finished (its place is the old end) the session carries on from the beginning and the server ends up unfinished there': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: FINISHED_DEVICE() })
+    await p.ready()
+    p.clock.t = BASE + 1000
+    await phoneStart(p, realCfi(1, 10))
+    const started = p.readAloud.state().cfi
+    assert.notEqual(started, realCfi(1, 10), 'restarted from the beginning, not from the end')
+    assert.equal(p.store.get('localMediaProgress/d1').isFinished, false, 'the restart is kept on the device')
+    assert.ok(p.store.has(RESTART), 'the restart is kept until the server takes it')
+    assert.ok(p.store.has(HOLD), 'the server place is held')
+    live.down = false
+    live.progress = { ebookLocation: realCfi(1, 10), ebookProgress: 1, lastUpdate: BASE - 50, isFinished: true }
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD), 'the hold ends')
+    assert.equal(p.readAloud.state().restored, false, 'carries on, not paused at the end')
+    assert.equal(p.readAloud.state().cfi, started, 'carries on from the beginning')
+    assert.equal(isFinishedPatches(live).length, 1, 'the server gets its isFinished false once')
+    assert.equal(isFinishedPatches(live)[0].payload.isFinished, false)
+    assert.equal(placesPushed(live).at(-1).payload.ebookLocation, started, 'the new place is sent')
+    assert.ok(!p.store.has(RESTART), 'taken by the server: the marker is cleared')
+    assert.ok(historyOf(p).some((e) => e.name === 'Finished' && e.cfi === realCfi(1, 10)), 'the old end is in the history as Finished')
+  },
+
+  'an offline restart of a finished book survives an app restart: the marker and the hold are still there, and the answer decides': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: FINISHED_DEVICE() })
+    await p.ready()
+    p.clock.t = BASE + 1000
+    await phoneStart(p, realCfi(1, 10))
+    const started = p.readAloud.state().cfi
+    // the app is gone and started again on the same store, the server still unknown
+    const q = process_({ ebook: realBook(), live, store: p.store })
+    await q.ready()
+    await settle()
+    assert.ok(q.store.has(RESTART), 'the restart is still kept')
+    assert.ok(q.store.has(HOLD), 'the server place is still held')
+    live.down = false
+    live.progress = { ebookLocation: realCfi(1, 10), ebookProgress: 1, lastUpdate: BASE - 50, isFinished: true }
+    q.clock.t = BASE + 2000
+    await reconnect(q)
+    await settle()
+    assert.ok(!q.store.has(HOLD), 'decided after the restart')
+    assert.equal(isFinishedPatches(live)[0].payload.isFinished, false, 'the server is told it is not finished')
+    assert.equal(q.readAloud.state().cfi, started, 'carries on from the beginning, where the restart left it')
+  },
+
+  'offline start of a device-unfinished book where only the server says finished: carries on from the device place, and no finished flag is sent': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: deviceStore() })
+    await p.ready()
+    await phoneStart(p)
+    live.down = false
+    live.progress = { ebookLocation: realCfi(1, 10), ebookProgress: 1, lastUpdate: BASE + 500, isFinished: true }
+    await reconnect(p)
+    await settle()
+    assert.ok(!p.store.has(HOLD))
+    assert.equal(p.readAloud.state().restored, false, 'not jumped to the end')
+    assert.equal(p.readAloud.state().cfi, realCfi(0, 3), 'carries on from the device place')
+    assert.equal(isFinishedPatches(live).length, 0, 'the server finished flag is not cleared by the device')
+    assert.ok(!p.store.has(RESTART))
+  },
+
+  'offline restart of a device-finished book, the server shows it was started again and is part way (newer, not finished): rule B applies': async () => {
+    const live = liveServer({ down: true })
+    const p = process_({ ebook: realBook(), live, store: FINISHED_DEVICE() })
+    await p.ready()
+    p.clock.t = BASE + 1000
+    await phoneStart(p, realCfi(1, 10))
+    const started = p.readAloud.state().cfi
+    live.down = false
+    live.progress = { ebookLocation: realCfi(1, 20), ebookProgress: 0.3, lastUpdate: BASE + 5000, isFinished: false }
+    p.clock.t = BASE + 6000
+    await reconnect(p)
+    await settle()
+    const s = p.readAloud.state()
+    assert.equal(s.cfi, realCfi(1, 20), 'moved to the server place')
+    assert.equal(s.restored, true, 'paused there')
+    assert.equal(s.playing, false)
+    assert.ok(!p.store.has(RESTART), 'the server state is taken: the restart marker is dropped')
+    assert.equal(isFinishedPatches(live).length, 0, 'nothing is sent for the finished flag')
+    assert.ok(historyOf(p).some((e) => e.name === 'Stop' && e.cfi === started), 'the restarted place is kept in the history')
+    assert.equal(p.store.get('localMediaProgress/d1').isFinished, false)
+  },
+
+  'the history of a restarted finished book names its entries: Finished for the old end, then Start': async () => {
+    const live = liveServer()
+    const p = process_({ ebook: realBook(), live, store: FINISHED_DEVICE() })
+    await p.ready()
+    p.clock.t = BASE + 1000
+    await phoneStart(p, realCfi(1, 10))
+    const names = historyOf(p).map((e) => e.name)
+    assert.deepStrictEqual(names, ['Finished', 'Start'])
+  },
+})
+
 for (const [name, fn] of Object.entries(tests)) {
   try {
     await fn()
