@@ -96,7 +96,7 @@ async function* earlierBlocks({ startSpine: spine, startCfi: cfi }) {
 const REAL_SIZES = [30, 70, 70]
 const realSentence = (spine, k) => `Chapter ${spine} sentence ${k} is here.`
 const realCfi = (spine, k) => `epubcfi(/6/${2 * (spine + 1)}!/4/${2 * (k + 1)}:0)`
-function realEpubBook({ stallSpine = null } = {}) {
+function realEpubBook({ stallSpine = null, noLocations = false } = {}) {
   const sections = REAL_SIZES.map((size, spine) => {
     let k = 0
     const body = []
@@ -128,7 +128,8 @@ function realEpubBook({ stallSpine = null } = {}) {
     packaging: { metadata: { language: 'en' } },
     navigation: { toc: [{ id: 'one', label: 'One', href: 's1.xhtml' }, { id: 'two', label: 'Two', href: 's2.xhtml' }] },
     load: async () => {},
-    locations: { load() {}, generate: async () => {}, length: () => 1, percentageFromCfi: () => 0, cfiFromPercentage: () => null },
+    // noLocations: the background generation never finishes (a restored session that was swiped away; its locations are not known)
+    locations: { load() {}, generate: noLocations ? () => new Promise(() => {}) : async () => {}, length: () => 1, percentageFromCfi: () => 0, cfiFromPercentage: () => null },
     destroy() {}
   }
 }
@@ -863,6 +864,38 @@ await test('REAL handle: back by paragraph while paused moves the place without 
   assert.strictEqual(restartText(t), realSentence(0, 20), 'play speaks from the place the skips reached')
 })
 
+await test('REAL handle: back by paragraph while playing walks on when the last press landed on a paragraph start, even after that sentence was read', async () => {
+  const t = await setup({ real: {} })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(2, 2) }) // sentence 102: the middle of the paragraph that starts at 100 (chapter three)
+  const speak = async (id) => {
+    t.native.emit('sentenceStart', { id, queued: 1 }, t.clock.t)
+    await settle()
+  }
+  const done = async (id) => {
+    t.native.emit('sentenceDone', { id, queued: 0 }, t.clock.t)
+    await settle()
+  }
+  await speak(t.native.callsOf('restart').at(-1).args.startId)
+  // Press 1 (102 being read): back to the start of its paragraph, 100
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(restartText(t), realSentence(2, 0), 'the middle of a paragraph returns to its start')
+  // Native reads 100 (short: it is done) and 101 is read when the next press comes: that is still the paragraph 100 was the start of
+  const first = t.native.callsOf('restart').at(-1).args.startId
+  await speak(first)
+  await done(first)
+  await speak(first + 1)
+  // Press 2: the previous paragraph (sentences 95-99, in chapter two) starts at 95, not 100 again
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(restartText(t), realSentence(1, 65), 'the second press walks back to the paragraph before')
+  // Press 3, the same way: 90-94
+  const second = t.native.callsOf('restart').at(-1).args.startId
+  await speak(second)
+  await done(second)
+  await speak(second + 1)
+  await t.mod.skip('paragraph', -1)
+  assert.strictEqual(restartText(t), realSentence(1, 60), 'and the next press the one before that')
+})
+
 await test('REAL handle: a section that never loads ends the read in the error path instead of hanging', async () => {
   const t = await setup({ real: { stallSpine: 1 } })
   let settled = false
@@ -1334,13 +1367,30 @@ await test('a chapter skip forward on the last chapter changes nothing and saves
   assert.strictEqual(t.native.calls.length, 0)
 })
 
-await test('a chapter skip whose chapter place cannot be found (no locations) keeps the saved place', async () => {
+await test('a chapter skip without the locations reads the chapter start from the book text (the first sentence of the section)', async () => {
   const t = await setup({ known: false, saved: savedRecord({ playing: false, cfi: 'c40', spine: 1, sentenceId: 40 }) })
-  const before = JSON.stringify(t.dbx.data.get('readAloud/' + KEY))
   await t.mod.skipChapter(1)
-  assert.strictEqual(t.mod.state().cfi, 'c40')
-  assert.strictEqual(JSON.stringify(t.dbx.data.get('readAloud/' + KEY)), before)
+  assert.strictEqual(t.mod.state().cfi, 'c150')
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, 'c150')
   assert.strictEqual(t.native.calls.length, 0)
+})
+
+await test('REAL handle: a chapter next on a restored paused session works when the locations are not known (app swiped away): the chapter start is read from the book', async () => {
+  const t = await setup({ real: { noLocations: true }, saved: savedRecord({ playing: false, cfi: realCfi(1, 10), spine: 1, sentenceId: null }) })
+  await t.mod.skipChapter(1)
+  assert.strictEqual(t.mod.state().cfi, realCfi(2, 0), 'the place is the start of chapter two')
+  assert.strictEqual(t.mod.state().currentChapterIndex, 1)
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, realCfi(2, 0), 'and it is saved')
+  assert.strictEqual(t.native.calls.length, 0, 'nothing sent to native')
+})
+
+await test('REAL handle: a chapter back on a restored paused session without locations: the start of this chapter, then the one before', async () => {
+  const t = await setup({ real: { noLocations: true }, saved: savedRecord({ playing: false, cfi: realCfi(2, 10), spine: 2, sentenceId: null }) })
+  await t.mod.skipChapter(-1)
+  assert.strictEqual(t.mod.state().cfi, realCfi(2, 0), 'past the start of chapter two: its start')
+  await t.mod.skipChapter(-1)
+  assert.strictEqual(t.mod.state().cfi, realCfi(1, 0), 'at the start: chapter one')
+  assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, realCfi(1, 0))
 })
 
 await test('a chapter skip with no session does nothing', async () => {

@@ -591,6 +591,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
 
   /** Jumps to a place: the buffer when it has it (the chapter sleep stays), else the book is read again from there */
   async function seekTo(target, { keepSleep = false } = {}) {
+    if (S) S.backLandingCfi = null
     const idx = bufferIndexOf(target)
     if (idx >= 0) return restartFromBuffer(idx)
     return restartAt(target, keepSleep)
@@ -980,8 +981,12 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     return i
   }
 
-  /** `n` paragraphs from `idx`, as Kotlin's skip("paragraph") (TtsController.kt:441-460) */
-  async function stepParagraphs(at, idx, n) {
+  /**
+   * `n` paragraphs from `idx`, as Kotlin's skip("paragraph") (TtsController.kt:441-460). Back: the start of the current paragraph, or of
+   * the previous one when already at its start. `landedCfi` is the sentence the last back press went to: when it is in the current
+   * paragraph, that paragraph's start is the landing, even if native has read that sentence already (a second press walks on).
+   */
+  async function stepParagraphs(at, idx, n, landedCfi = null) {
     let i = idx
     for (let k = 0; k < Math.abs(n); k++) {
       if (n > 0) {
@@ -993,11 +998,26 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
         i = j + 1
       } else {
         const cur = await at(i)
-        const prev = await at(i - 1)
-        if (!cur || !prev) break
+        if (!cur) break
+        let from = i
+        if (landedCfi) {
+          // The paragraph's sentences back to the landing (they share its paragraph number)
+          let c = cur
+          for (let m = i; ; m--) {
+            if (c.cfi === landedCfi) {
+              from = m
+              break
+            }
+            const q = await at(m - 1)
+            if (!q || q.paragraph !== cur.paragraph) break
+            c = q
+          }
+        }
+        const prev = await at(from - 1)
+        if (!prev) break
         // The start of the current paragraph, or of the previous one when already at the start
         const p = prev.paragraph === cur.paragraph ? cur.paragraph : prev.paragraph
-        let j = i - 1
+        let j = from - 1
         while ((await at(j - 1))?.paragraph === p) j--
         i = j
       }
@@ -1011,21 +1031,26 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     if (!S) return stateOf()
     const n = Math.trunc(Number(count)) || 0
     if (!n) return stateOf()
+    const backParagraph = by === 'paragraph' && n < 0
+    // Only a back paragraph skip after a back paragraph skip walks on from its landing (stepParagraphs)
+    const landedCfi = backParagraph ? S.backLandingCfi || null : null
+    S.backLandingCfi = null
     // A restored session (not running) restarts at its place, as before. A running paused one moves without speaking (skipWhilePaused)
     if (!S.started) await resumeSession({})
     if (!S.started) return stateOf()
-    if (!S.playing) return skipWhilePaused(by, n)
+    if (!S.playing) return skipWhilePaused(by, n, landedCfi)
     // The sentence being read, or the one after it when that one has finished
     const baseId = S.speakingId === null ? null : S.speakingDone ? S.speakingId + 1 : S.speakingId
     const base = baseId === null ? -1 : indexOfId(baseId)
     if (base < 0) return stateOf()
     const at = sentenceReader()
-    const target = by === 'paragraph' ? await stepParagraphs(at, base, n) : await stepSentences(at, base, n)
+    const target = by === 'paragraph' ? await stepParagraphs(at, base, n, landedCfi) : await stepSentences(at, base, n)
     if (target === base) return stateOf()
-    const idx = target >= 0 && target < S.buffer.length ? target : -1
-    if (idx >= 0) return restartFromBuffer(idx)
     const entry = await at(target)
     if (!entry) return stateOf()
+    if (backParagraph) S.backLandingCfi = entry.cfi
+    const idx = target >= 0 && target < S.buffer.length ? target : -1
+    if (idx >= 0) return restartFromBuffer(idx)
     await restartAt({ cfi: entry.cfi, spine: entry.spine }, true)
     return stateOf()
   }
@@ -1054,16 +1079,17 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    * A skip while a running session is paused: as Kotlin's skip but nothing is spoken. The place moves to the target sentence and is saved;
    * native's paused queue is released (stop), so a play restarts native there (resumeSession). The book stays open.
    */
-  async function skipWhilePaused(by, n) {
+  async function skipWhilePaused(by, n, landedCfi = null) {
     if (!S.handle) await preview() // opens the book (nothing is sent)
     if (!S || !S.handle) return stateOf()
     const anchor = await pausedAnchor()
     if (!anchor) return stateOf()
     const at = sentenceReader(anchor.buf)
-    const target = by === 'paragraph' ? await stepParagraphs(at, anchor.base, n) : await stepSentences(at, anchor.base, n)
+    const target = by === 'paragraph' ? await stepParagraphs(at, anchor.base, n, landedCfi) : await stepSentences(at, anchor.base, n)
     if (target === anchor.base) return stateOf()
     const entry = await at(target)
     if (!entry) return stateOf()
+    if (by === 'paragraph' && n < 0) S.backLandingCfi = entry.cfi
     if (S.started) {
       try {
         await native('stop', {})
@@ -1137,6 +1163,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    */
   async function skipChapter(direction) {
     if (!S) return stateOf()
+    S.backLandingCfi = null // a new place: the next back paragraph skip starts from it
     if (!S.playing) return skipChapterWhilePaused(direction)
     if (!S.chapters.length) return stateOf()
     const current = S.chapterIndex
@@ -1161,14 +1188,15 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
    */
   async function skipChapterWhilePaused(direction) {
     if (!S.handle) await preview() // opens the book (nothing is sent)
+    if (S && !S.handle) await ensureHandle() // the preview did not open it in time: the book is needed for the chapter
     if (!S || !S.handle || !S.chapters.length) return stateOf()
     const current = S.chapterIndex
-    const startOf = (index) => (S.chapters[index] ? S.handle.cfiFromPercent(S.handle.percentOfSpine(S.chapters[index].spine)) : null)
-    const currentStart = current >= 0 ? startOf(current) : null
-    const pastStart = !!currentStart && !!S.cfi && S.handle.compare(S.cfi, currentStart) > 0
+    const currentStart = current >= 0 ? await chapterStartOf(current) : null
+    const pastStart = !!currentStart && !!S.cfi && S.handle.compare(S.cfi, currentStart.cfi) > 0
     const index = direction > 0 ? current + 1 : pastStart ? current : Math.max(current - 1, 0)
-    const cfi = S.chapters[index] ? startOf(index) : null
-    if (!cfi) return stateOf()
+    const start = S.chapters[index] ? await chapterStartOf(index) : null
+    if (!start) return stateOf()
+    const cfi = start.cfi
     const fraction = S.handle.percentOf(cfi)
     const range = { index, ...chapterRangeOf(index) }
     // A paused native queue still holds the old chapter's sentences: native stops, then the session is not running (the one
@@ -1182,7 +1210,7 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     }
     markGone()
     S.cfi = cfi
-    S.spine = S.chapters[index].spine
+    S.spine = start.spine
     S.chapterIndex = index
     S.intoChapter = 0
     S.range = range
@@ -1194,6 +1222,26 @@ export function readAloudModule(bridge, { db, progress, ebook, now = () => Date.
     await saveNow(now())
     emitToUi('readAloudPreview', await preview()) // the sentences around the new place, for the screen
     return stateOf()
+  }
+
+  /**
+   * Where chapter `index` starts: {cfi, spine}. From the locations when they are known (the place at the chapter's percentage); else
+   * from the book's text, the first sentence of its section (a restored session's locations are still being generated, or never are).
+   * null when the book has no such section or no text in it.
+   */
+  async function chapterStartOf(index) {
+    const chapter = S && S.handle && S.chapters[index]
+    if (!chapter) return null
+    const percent = S.handle.percentOfSpine(chapter.spine)
+    if (typeof percent === 'number') {
+      const cfi = S.handle.cfiFromPercent(percent)
+      if (cfi) return { cfi, spine: chapter.spine }
+    }
+    for await (const s of S.handle.sentences({ startSpine: chapter.spine, startAtSpine: true })) {
+      // The history before the section is yielded first: the start is the first sentence of the section (or of the next one with text)
+      if (s.spine >= chapter.spine) return { cfi: s.cfi, spine: s.spine }
+    }
+    return null
   }
 
   /** @param {number} percent 0-100 of the whole book; needs the locations (nothing happens while they are not known) */
