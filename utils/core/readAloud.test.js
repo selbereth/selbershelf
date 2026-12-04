@@ -43,6 +43,7 @@ function fakeEbook({ known = false, failOpen = null, failAt = null, hang = false
         spineOf: (cfi) => (SENTENCES.find((s) => s.cfi === cfi) || { spine: 0 }).spine,
         percentOf: (cfi) => (known && cfi ? (Number(cfi.slice(1)) + 1) / N : null),
         percentOfSpine: (spine) => (known ? (SENTENCES.findIndex((s) => s.spine === spine) + 1) / N : null),
+        estimateOf: (spine) => Math.min((spine + 0.5) / 3, 0.99),
         cfiFromPercent: (f) => (known ? 'c' + Math.min(N - 1, Math.round(f * N) - 1) : null),
         compare: (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
         chapters: () => CHAPTERS,
@@ -370,14 +371,14 @@ await test('an older position never moves a newer device progress back', async (
   assert.strictEqual(t.dbx.data.get('localMediaProgress/local-1').ebookLocation, 'c99')
 })
 
-await test('while the locations are not known the percent is not written: the saved fraction stays', async () => {
+await test('while the locations are not known the percent moves by the chapter estimate (not frozen at the saved fraction), and both saves carry it', async () => {
   const t = await setup({ known: false, rows: { 'local-1': { id: 'local-1', lastUpdate: 1, ebookProgress: 0.42 } } })
-  await t.mod.startFresh({ ...LOCAL, libraryItemId: 'srv-1', cfi: 'c0' })
+  await t.mod.startFresh({ ...LOCAL, libraryItemId: 'srv-1', cfi: 'c0' }) // chapter one (spine 1): the middle of the book's second third
   t.clock.t += POSITION_MS
   await t.native.step(1, t.clock.t)
-  assert.strictEqual(t.mod.state().percent, null)
-  assert.strictEqual(t.dbx.writes.local[0].ebookProgress, 0.42, 'kept, not reset to 0')
-  assert.strictEqual(t.progress.writes[0].updatePayload.ebookProgress, undefined, 'and not sent to the server')
+  assert.strictEqual(t.mod.state().percent, 50, 'the estimate of the chapter, not null and not the stale saved fraction')
+  assert.strictEqual(t.dbx.writes.local[0].ebookProgress, 0.5)
+  assert.strictEqual(t.progress.writes[0].updatePayload.ebookProgress, 0.5, 'sent to the server too')
   assert.strictEqual(t.progress.writes[0].updatePayload.lastUpdate, t.clock.t, 'the server gets the time of the sentence')
 })
 
@@ -1377,6 +1378,38 @@ await test('REAL handle: a chapter back on a restored paused session without loc
   await t.mod.skipChapter(-1)
   assert.strictEqual(t.mod.state().cfi, realCfi(1, 0), 'at the start: chapter one')
   assert.strictEqual(t.dbx.data.get('readAloud/' + KEY).cfi, realCfi(1, 0))
+})
+
+await test('REAL handle: locations that fail once are generated again: the percent is the sentence\'s place, not frozen at null', async () => {
+  const t = await setup({ real: { locatedSentences: true, generateFails: 1 } })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(0, 0) })
+  await t.native.step(3, t.clock.t)
+  assert.strictEqual(t.mod.state().percent, (2 / 170) * 100, 'the place of the third sentence of the book (170 sentences)')
+})
+
+await test('REAL handle: saved locations that do not load are generated instead: the percent is the sentence\'s place', async () => {
+  const t = await setup({ real: { locatedSentences: true, loadFails: true } })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(0, 0), savedLocations: ['epubcfi(/6/2!/4/2)'] })
+  await t.native.step(3, t.clock.t)
+  assert.strictEqual(t.mod.state().percent, (2 / 170) * 100)
+})
+
+await test('REAL handle: when the locations never come the percent moves with the chapters, never reads 100 before the end, and never goes back while reading on', async () => {
+  const t = await setup({ real: { locatedSentences: true, generateFails: Infinity } })
+  await t.mod.startFresh({ ...LOCAL, cfi: realCfi(0, 0) })
+  await t.native.step(3, t.clock.t)
+  assert.strictEqual(t.mod.state().percent, (0.5 / 3) * 100, 'the chapter one estimate (the middle of the first of three chapters)')
+  await t.native.step(28, t.clock.t) // sentence 30: the first of chapter two
+  assert.strictEqual(t.mod.state().percent, (1.5 / 3) * 100)
+  let last = t.mod.state().percent
+  for (let i = 0; i < 140; i++) {
+    await t.native.step(1, t.clock.t)
+    const p = t.mod.state().percent
+    if (p === null) break
+    assert.ok(p >= last, 'the percent does not go back while reading on')
+    assert.ok(p < 100, 'no 100 before the end')
+    last = p
+  }
 })
 
 await test('a chapter skip with no session does nothing', async () => {

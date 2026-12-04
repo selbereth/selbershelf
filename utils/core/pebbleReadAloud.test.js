@@ -565,14 +565,15 @@ const tests = {
     assert.equal(p.w.restarts.length, 0)
   },
 
-  'offline from the watch, with no place to ask for: starts from the beginning (no position)': async () => {
+  'offline from the watch, a server book with no download and no place on the device: refused, nothing started (the server place may be further on)': async () => {
     const p = process_({ ebook: realBook(), api: serverApi(NOT_FOUND) })
     await p.ready()
     await watchBrowse(p) // the list was loaded while online
     p.w.connected = false
     await watchStart(p)
-    assert.notEqual(lastStatus(p.w).state, STATE.ERROR, lastStatus(p.w).title)
-    assert.equal(p.w.restarts[0].sentences[0].text, realSentence(0, 0))
+    assert.equal(lastStatus(p.w).state, STATE.ERROR)
+    assert.equal(lastStatus(p.w).title, 'Could not get your place in the book: try again when online')
+    assert.equal(p.w.restarts.length, 0, 'not started from the top')
   },
 
   'a downloaded book never read, linked to the server (server 404): starts from the beginning': async () => {

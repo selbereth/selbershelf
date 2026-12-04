@@ -223,14 +223,17 @@ export function isServerProgressNewer(local, server) {
   return typeof server.lastUpdate === 'number' && server.lastUpdate > local.lastUpdate
 }
 
-/** LocalMediaProgress.updateFromServerMediaProgress */
+/**
+ * LocalMediaProgress.updateFromServerMediaProgress. A server row that leaves out the ebook fraction keeps the local one (a missing
+ * fraction is not a reset to none: the fraction is the one the reader saw last)
+ */
 export function applyServerProgress(progress, server) {
   return {
     ...progress,
     isFinished: server.isFinished,
     progress: server.progress,
     currentTime: server.currentTime,
-    ebookProgress: server.ebookProgress ?? null,
+    ebookProgress: server.ebookProgress ?? progress.ebookProgress ?? null,
     ebookLocation: server.ebookLocation ?? null,
     duration: server.duration,
     lastUpdate: server.lastUpdate,

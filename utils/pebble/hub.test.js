@@ -228,6 +228,62 @@ test('read aloud is not started from the top of the book when the place on the s
   }
 })
 
+const OFFLINE = { ok: false, offline: true }
+const readAloudOf = (calls) => calls.filter((c) => c[0] === 'tts.startNew')
+
+test('offline, a server book with no download and no place known on the device is refused: nothing is started or written', async () => {
+  sent.length = 0
+  const { native, calls, state } = fakeNative()
+  const get = native.api.get
+  native.api.get = async (path) => (path.startsWith('/api/me/progress/') ? OFFLINE : get(path))
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }))
+  sent.length = 0
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
+  assert.strictEqual(readAloudOf(calls).length, 0, 'read aloud is not started from the top')
+  assert.strictEqual(sent[0].State, STATE.ERROR)
+  assert.strictEqual(sent[0].Title, 'Could not get your place in the book: try again when online')
+  // the device's last read-aloud session is another book: it is not this book's place either
+  state.tts.snapshot = { title: 'Other', chapter: '', chapterNumber: 0, chapterCount: 0, progress: 10, updatedAt: 1, chapterStart: 0, chapterEnd: 0, session: JSON.stringify({ serverLibraryItemId: 'zz', keepProgress: true }) }
+  sent.length = 0
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
+  assert.strictEqual(readAloudOf(calls).length, 0)
+  assert.strictEqual(sent[0].State, STATE.ERROR)
+})
+
+test('offline, a server book whose place the device keeps (its last read-aloud session) starts from the device place, as the core keeps it', async () => {
+  sent.length = 0
+  const { native, calls, state } = fakeNative()
+  const get = native.api.get
+  native.api.get = async (path) => (path.startsWith('/api/me/progress/') ? OFFLINE : get(path))
+  state.tts.snapshot = { title: 'Book B', chapter: '', chapterNumber: 0, chapterCount: 0, progress: 25, updatedAt: 500, chapterStart: 0, chapterEnd: 0, session: JSON.stringify({ serverLibraryItemId: 'b', keepProgress: true }) }
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }))
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 0, [KEY.ArgItem.id]: 1, [KEY.ArgFormat.id]: 1 }))
+  const start = readAloudOf(calls)
+  assert.strictEqual(start.length, 1)
+  assert.strictEqual(start[0][1].libraryItemId, 'b')
+  assert.strictEqual(start[0][1].cfi, '', 'no place is sent: the device keeps its own')
+  assert.strictEqual(start[0][1].lastUpdate, 0)
+})
+
+test('offline, a downloaded book never read on the device starts from the beginning (its place is not known elsewhere)', async () => {
+  sent.length = 0
+  const { native, calls } = fakeNative()
+  const get = native.api.get
+  native.api.get = async (path) => (path.startsWith('/api/me/progress/') ? OFFLINE : get(path))
+  native.local.books = async () => [{ id: 'local_b', libraryItemId: 'b', title: 'Book B', hasAudio: false, hasEpub: true }]
+  const hub = createHub(native)
+  await hub.handle(cmd(CMD.BROWSE, { [KEY.ListLevel.id]: LEVEL.SHELVES, [KEY.ArgItem.id]: 0 }))
+  sent.length = 0
+  // shelf 1 is "Downloaded": its one book is the local copy (an EPUB only, so its one format is 0)
+  await hub.handle(cmd(CMD.START_BOOK, { [KEY.ArgShelf.id]: 1, [KEY.ArgItem.id]: 0, [KEY.ArgFormat.id]: 0 }))
+  const start = readAloudOf(calls)
+  assert.strictEqual(start.length, 1)
+  assert.strictEqual(start[0][1].localLibraryItemId, 'local_b')
+  assert.strictEqual(start[0][1].cfi, '')
+})
+
 test('a book that is gone, and a hello right after opening, are answered sensibly', async () => {
   sent.length = 0
   const { native } = fakeNative()

@@ -61,6 +61,13 @@ const tests = {
     assert.strictEqual(t.get('localMediaProgress', 'a').lastUpdate, 200)
     assert.strictEqual(t.get('mediaItemHistory', 'li-a').events[0].description, 'Sync on server connection')
   },
+  async 'a newer server row that leaves out ebookProgress keeps the local fraction'() {
+    const t = setup(() => ok({ mediaProgress: [{ libraryItemId: 'li-a', episodeId: null, progress: 0.5, currentTime: 50, isFinished: false, lastUpdate: 200, duration: 100, startedAt: 1, ebookLocation: 'z' }] }))
+    t.put('localMediaProgress', 'a', lmp('a', { ebookLocation: 'y', ebookProgress: 0.3 }))
+    await t.sync.syncLocalSessionsWithServer()
+    assert.strictEqual(t.get('localMediaProgress', 'a').ebookLocation, 'z')
+    assert.strictEqual(t.get('localMediaProgress', 'a').ebookProgress, 0.3, 'the local fraction is not blanked by a server row without one')
+  },
   async 'newer local ebook position is patched up, audio is left'() {
     const t = setup((a) => ok(a.method === 'PATCH' ? {} : { mediaProgress: [{ libraryItemId: 'li-a', episodeId: null, lastUpdate: 50, ebookLocation: 'x' }] }))
     t.put('localMediaProgress', 'a', lmp('a', { ebookLocation: 'y', ebookProgress: 0.3, lastUpdate: 100 }))
